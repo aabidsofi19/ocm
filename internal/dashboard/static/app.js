@@ -26,10 +26,19 @@ let state = {
 };
 
 /* ─── API helper ─── */
-async function api(path) {
-  const res = await fetch(`/api${path}`, { headers: { Accept: 'application/json' } });
+async function apiRequest(path, init) {
+  const headers = { Accept: 'application/json', ...(init?.headers || {}) };
+  const res = await fetch(`/api${path}`, { ...init, headers });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return res.json();
+}
+
+async function api(path) {
+  return apiRequest(path);
+}
+
+async function recompute() {
+  return apiRequest('/recompute', { method: 'POST' });
 }
 
 /* ─── Format helpers ─── */
@@ -102,6 +111,35 @@ async function loadAll() {
   } catch (e) {
     console.error('Load failed:', e);
     $('#statusText').textContent = 'Load error: ' + e.message;
+  }
+}
+
+async function recomputeAndReload() {
+  const btn = $('#refreshBtn');
+  const txt = $('#statusText');
+
+  // Prevent overlapping clicks; backend also serializes runs.
+  if (btn.disabled) return;
+
+  const prevHTML = btn.innerHTML;
+  btn.disabled = true;
+  btn.textContent = 'Recomputing...';
+  txt.textContent = 'Recomputing analysis...';
+
+  try {
+    await recompute();
+    await loadAll();
+  } catch (e) {
+    // If recompute isn't enabled (older server), fall back to just reloading existing data.
+    if (String(e.message || '').includes('501') || String(e.message || '').includes('404')) {
+      await loadAll();
+      return;
+    }
+    txt.textContent = 'Recompute error: ' + e.message;
+  } finally {
+    btn.disabled = false;
+    // Restore icon + label.
+    btn.innerHTML = prevHTML;
   }
 }
 
@@ -848,8 +886,8 @@ document.addEventListener('DOMContentLoaded', () => {
     selectService(val === '' ? null : Number(val));
   });
 
-  // Refresh
-  $('#refreshBtn').addEventListener('click', loadAll);
+  // Refresh (recompute + reload)
+  $('#refreshBtn').addEventListener('click', recomputeAndReload);
 
   // Modal
   $('#closeModalBtn').addEventListener('click', closeModal);

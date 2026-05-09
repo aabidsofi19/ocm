@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -12,6 +13,9 @@ import (
 
 type Dependencies struct {
 	Store *storage.Store
+	// Recompute, when provided, runs a fresh analysis and persists it.
+	// The dashboard uses this for an on-demand "refresh results" action.
+	Recompute func(ctx context.Context) (model.AnalysisResult, error)
 }
 
 func New(dep Dependencies) http.Handler {
@@ -20,6 +24,24 @@ func New(dep Dependencies) http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		_ = r
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "true"})
+	})
+
+	mux.HandleFunc("POST /recompute", func(w http.ResponseWriter, r *http.Request) {
+		if dep.Recompute == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "recompute not enabled"})
+			return
+		}
+		res, err := dep.Recompute(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"runAt":        res.RunAt,
+			"serviceCount": len(res.Services),
+			"warnings":     res.Warnings,
+		})
 	})
 
 	mux.HandleFunc("GET /services", func(w http.ResponseWriter, r *http.Request) {
