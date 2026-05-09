@@ -19,6 +19,7 @@ import (
 
 	"ocm/internal/api"
 	"ocm/internal/dashboard"
+	"ocm/internal/model"
 	"ocm/internal/pipeline"
 	"ocm/internal/storage"
 )
@@ -65,6 +66,24 @@ func main() {
 		Logger:             log.New(os.Stderr, "", 0),
 	})
 
+	// Serialize recomputations so the UI can't trigger overlapping runs.
+	var recomputeMu = make(chan struct{}, 1)
+	recomputeMu <- struct{}{}
+
+	recompute := func(ctx context.Context) (model.AnalysisResult, error) {
+		<-recomputeMu
+		defer func() { recomputeMu <- struct{}{} }()
+
+		res, err := pipe.Run(ctx)
+		if err != nil {
+			return model.AnalysisResult{}, err
+		}
+		if err := st.SaveRun(ctx, storage.SaveRunInput{RunAt: res.RunAt, Services: res.Services}); err != nil {
+			return model.AnalysisResult{}, err
+		}
+		return res, nil
+	}
+
 	res, err := pipe.Run(context.Background())
 	if err != nil {
 		log.Fatal(err)
@@ -80,7 +99,7 @@ func main() {
 	}
 
 	addr := net.JoinHostPort(*host, fmt.Sprintf("%d", *port))
-	apiHandler := api.New(api.Dependencies{Store: st})
+	apiHandler := api.New(api.Dependencies{Store: st, Recompute: recompute})
 	uiHandler := dashboard.New()
 
 	mux := http.NewServeMux()
