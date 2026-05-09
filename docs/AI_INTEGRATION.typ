@@ -17,6 +17,19 @@ This document expands the AI/ML integration plan into a concrete, buildable desi
 
 The goal is to add high-signal, low-drama "AI" capabilities (interpretation, triage, querying) without turning the system into an opaque black box.
 
+== Goals
+
+- Reduce time-to-understanding: explain why a service's score is high and what to do next.
+- Prioritize: surface outliers and sudden changes.
+- Keep it safe: avoid leaking secrets; support offline mode.
+- Keep it cheap: cache AI outputs; do not re-call models on every page view.
+
+== Non-Goals (Initial)
+
+- Training a large supervised model (no labels like incidents/outages).
+- Replacing the deterministic metric engine with opaque ML.
+- Real-time continuous scanning (OCM is run-driven today).
+
 == Principles
 
 1. Evidence-first, model-second: prefer deterministic derivations where possible; use an LLM to turn already-computed facts into useful language.
@@ -46,6 +59,12 @@ These are "AI-ish" features that are valuable even with `--ai=off`.
 3. Outliers: cohort-based z-score or MAD outliers per metric.
 4. Similar services: nearest neighbors in the normalized metric space.
 5. Rule-based summary: 1-2 sentence templated explanation (often enough).
+
+Additional deterministic ideas that fit the existing time-series model:
+
+6. Trend anomaly flags: rolling z-score or MAD against a service's own history.
+7. Lightweight clustering (optional): group services by normalized vectors for UI filtering.
+8. Simple forecasting (optional): exponential smoothing to project the next point.
 
 Implementation guidance:
 
@@ -201,6 +220,21 @@ Minimal API surface:
 - `GET /api/services/{id}/insights?kind=explain|recommend` returns cached insights for the latest run (or empty).
 - `POST /api/services/{id}/insights:generate` generates (or reuses cache) for the latest run.
 
+=== E) Optional: Re-analysis Trigger From UI
+
+OCM traditionally analyzes once on startup. If you want a real "Refresh" button (not just refetching existing API results), add an API-triggered re-analysis job.
+
+Recommended API shape:
+
+- `POST /api/analyze` starts a new analysis job.
+- `GET /api/analyze/{jobId}` returns `{state: queued|running|done|error, runAt, error}`.
+
+Guardrails:
+
+- Only allow one active job at a time (return `409` if already running).
+- Run asynchronously so the HTTP request returns quickly.
+- Optional: require a token if exposed beyond localhost.
+
 == Redaction and Privacy
 
 === Evidence Allowlist
@@ -246,6 +280,11 @@ Treat model output as untrusted input.
 3. Cache tests: verify dedupe keys and prompt versioning.
 4. Smoke tests: `go test ./...` and run against `testdata`.
 
+Manual verification:
+
+- Run `go run ./cmd/ocm --repo testdata --db /tmp/ocm.sqlite --port 8080`.
+- Confirm the dashboard loads and insight endpoints respond.
+
 == Phased Build Plan
 
 1. Deterministic insights in `/api/overview` (movers, percentiles, outliers).
@@ -253,6 +292,17 @@ Treat model output as untrusted input.
 3. LLM explain (`kind=explain`) with strict JSON output.
 4. LLM recommendations (`kind=recommend`).
  5. Query plans (`/api/query`) with allowlisted fields.
+
+== Rollout Checklist
+
+- Default `--ai=off`.
+- Clearly label generated outputs and show `model` and `created_at`.
+- Enforce max-cost safeguards (timeouts, evidence limits, token limits, rate limits).
+- Log only metadata (not AI input payloads) when redaction is enabled.
+
+== Optional: AI-Assisted Dependency Extraction (Future)
+
+If DD/DB accuracy needs improvement beyond deterministic heuristics, first expand deterministic extraction (Service selectors, Ingress backends, DNS names). Only if ambiguity remains, consider an LLM "resolver" that outputs additional edges with confidence and a minimal explanation, stored as evidence.
 
 == Appendix: Suggested Insight Kinds
 
