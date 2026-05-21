@@ -12,7 +12,7 @@
 This document expands the AI/ML integration plan into a concrete, buildable design that fits OCM's current architecture:
 
 - A single Go binary analyzes once per run (`pipeline.Run`) and persists to SQLite (`storage.SaveRun`).
-- The HTTP API is read-only JSON today (`internal/api`).
+- The HTTP API is primarily read-only JSON today (`internal/api`), with an optional `POST /api/recompute` to trigger a new analysis run.
 - The dashboard is static assets served by the binary (`internal/dashboard/static`).
 
 The goal is to add high-signal, low-drama "AI" capabilities (interpretation, triage, querying) without turning the system into an opaque black box.
@@ -54,22 +54,204 @@ This is already enough to generate actionable explanations and recommendations w
 
 These are "AI-ish" features that are valuable even with `--ai=off`.
 
-1. Biggest movers: run-to-run deltas for OCM and optionally per metric.
-2. Repo percentiles: "This service is in the top 10% for FE".
-3. Outliers: cohort-based z-score or MAD outliers per metric.
-4. Similar services: nearest neighbors in the normalized metric space.
-5. Rule-based summary: 1-2 sentence templated explanation (often enough).
+The key idea: treat OCM's 6D metric vector plus evidence as a dataset you can query. Most of the value comes from ranking, comparing, and detecting changes.
 
-Additional deterministic ideas that fit the existing time-series model:
+Implemented in the current codebase (summary):
 
-6. Trend anomaly flags: rolling z-score or MAD against a service's own history.
-7. Lightweight clustering (optional): group services by normalized vectors for UI filtering.
-8. Simple forecasting (optional): exponential smoothing to project the next point.
+- Biggest movers are exposed in `GET /api/overview` as `biggestMovers` and rendered in the dashboard repo overview.
+- Percentiles are exposed per service in `GET /api/overview` as `services[].percentiles` and rendered in the dashboard.
+- Cross-sectional outliers are exposed per service in `GET /api/overview` as `services[].outliers` and rendered in the dashboard service view.
+- Similar services are exposed per service in `GET /api/overview` as `services[].similarServices` and rendered in the dashboard service view.
+- Trend anomalies are exposed in `GET /api/overview` as `trendAlerts` (rolling robust z-score over each service's OCM history) and rendered in the dashboard repo overview.
+- Rule-based summaries are exposed in `GET /api/overview` as `ruleSummaries` (map: service id -> summary) and rendered in the dashboard service view.
 
-Implementation guidance:
+Implementation references (actual code):
 
-- Prefer computing on the fly in `/api/overview` and `/api/services/{id}` initially.
-- Add caching only if it becomes a performance issue.
+- API: `internal/api/api.go` (`GET /overview` handler)
+  - `biggestMovers`: computed from `Store.GetScoreSeries` (latest two points per service)
+  - `services[].percentiles`: computed from latest metric values across cohort (0..100)
+  - `services[].outliers`: robust z-score vs cohort latest values (median + MAD; threshold |z| >= 3.5)
+  - `services[].similarServices`: nearest neighbors using Euclidean distance over per-metric min-max normalized latest values
+  - `trendAlerts`: rolling robust z-score for latest OCM vs the prior points from `Store.GetScoreTail`
+  - `ruleSummaries`: top contributors by `weight(metric) * normalized(metric)` + percentile label
+- UI: `internal/dashboard/static/app.js`
+  - repo view cards: Biggest Movers + Trend Alerts
+  - service view cards: Deterministic Summary + Cohort Outliers + Similar Services
+
+==== 1.1 Biggest Movers (Run-to-run Change Detection)
+
+What it answers: "What changed since the last run, and where should I look first?"
+
+Definition:
+
+- For each service, compute delta of composite score between the latest two runs:
+  `delta_ocm = ocm(t_now) - ocm(t_prev)`.
+- Optionally compute per-metric deltas for raw values and normalized values:
+  `delta_norm(m) = norm_m(t_now) - norm_m(t_prev)`.
+
+Outputs (repo-level):
+
+- Top N by absolute `|delta_ocm|` (big movers).
+- Top N increases and decreases.
+- "Driver" attribution for each mover using deterministic contributions:
+  `contrib(m) = weight(m) * norm_m(t_now)`.
+  Show the top 2-3 metrics with biggest `delta_contrib`.
+
+Implementation notes:
+
+- Use `composite_scores` and `metrics` tables; pull the last two timestamps per service.
+- Handle missing history: if only one point exists, exclude from movers or mark `delta = null`.
+
+==== 1.2 Repo Percentiles (Peer Benchmarking)
+
+What it answers: "Is this service unusually exposed/drifty/volatile compared to peers?"
+
+Definition (latest run cohort):
+
+- For each metric (and OCM), compute percentile rank across services:
+  `p = rank(value) / (n - 1)` (or a standard quantile estimator).
+
+Outputs (service view):
+
+- `pXX` labels per metric: `FE p95`, `CDR p80`, etc.
+- Optional bucket labels: `top 10%`, `top 25%`, `median`, `bottom 25%`.
+
+Implementation notes:
+
+- Use latest values only; percentiles should be recomputed per run.
+- Prefer percentiles over z-scores for interpretability.
+
+==== 1.3 Cross-sectional Outliers (Cohort Anomaly Flags)
+
+What it answers: "Which services are extreme outliers right now?"
+
+Recommended robust approach:
+
+- For each metric across services at the latest run, compute median and MAD.
+- Robust z-score:
+  `rz = 0.6745 * (x - median) / MAD`.
+
+Flags:
+
+- `abs(rz) >= 3.5` as a strong outlier (common heuristic).
+- Keep per-metric caps (avoid flag floods) and show top K outliers per metric.
+
+Why robust: metrics can be heavy-tailed (a few services dominate).
+
+==== 1.4 Trend Anomalies (Per-service Time-series Alerts)
+
+What it answers: "Did this service behave unusually relative to itself?"
+
+Approach:
+
+- For each service and metric (including OCM), compute a rolling baseline over the last K runs.
+- With small sample sizes (K < 5), avoid statistical claims; just show directional change.
+
+Two pragmatic baselines:
+
+- Rolling mean/std: `z = (x - mean) / std` (simple, but sensitive to outliers).
+- Rolling median/MAD: robust z-score as above (recommended).
+
+Thresholds:
+
+- `|rz| >= 3.0` alert.
+- Escalate if the alert persists for 2+ consecutive runs.
+
+Outputs:
+
+- Overview: `alerts` list: service, metric, severity, latest value, baseline.
+- Service view: badge + sparkline with highlighted anomalous points.
+
+Implementation status (in repo):
+
+- Exposed via `GET /api/overview` as `trendAlerts` (currently metric=`OCM` only), computed from `internal/api/api.go` using the last points from `Store.GetScoreTail`.
+- Rendered in the dashboard repo view as the "Trend Alerts" card (`internal/dashboard/static/index.html` + `internal/dashboard/static/app.js`).
+
+==== 1.5 Similar Services (Nearest Neighbors in Metric Space)
+
+What it answers: "What other services look like this one, and why?"
+
+Vector:
+
+- Use the 6D normalized vector `v = [CSA, DD, DB, CV, FE, CDR]` for the latest run.
+
+Distance:
+
+- Cosine similarity works well when you care about shape more than magnitude.
+- Euclidean distance works well when all dimensions are normalized (they are).
+
+Explanation:
+
+- For the top K neighbors, show per-metric absolute differences to explain closeness:
+  `diff(m) = |v_self(m) - v_neighbor(m)|`.
+
+UX:
+
+- Service detail: "Similar services" list with 2-3 dimension highlights.
+
+Implementation status (in repo):
+
+- Exposed per service via `GET /api/overview` as `services[].similarServices`.
+- Rendered in the dashboard service view ("Similar Services" card).
+
+==== 1.6 Lightweight Clustering (Optional)
+
+What it answers: "Are there natural groups of services (high FE+CDR, high CV, etc.)?"
+
+Use clustering primarily as a UI filter, not as a truth claim.
+
+Options:
+
+- K-means on normalized vectors (pick small `k` like 4-6).
+- Hierarchical clustering (Ward) if you want stable dendrogram-based grouping.
+
+Stability guidance:
+
+- Seed deterministically (fixed seed or stable initialization) so clusters do not reshuffle on every run.
+- Expose cluster centroid profiles (mean vector) so the group has a human-readable shape.
+
+==== 1.7 Simple Forecasting (Optional)
+
+What it answers: "If nothing changes, where is this heading?"
+
+Avoid pretending you can predict incident risk. Keep it as a smoothing / projection.
+
+Approach:
+
+- Exponential smoothing on OCM time series per service:
+  `s_t = alpha * x_t + (1 - alpha) * s_{t-1}`.
+
+Outputs:
+
+- Service trend chart: show smoothed line; optionally a 1-step projection.
+
+==== 1.8 Rule-based Summary (Deterministic Narrative)
+
+What it answers: "Give me a 10-second understanding without calling a model."
+
+Build a small set of templates driven by:
+
+- Top drivers by contribution: `weight * normalized`.
+- High-signal evidence components (Ingress/NodePort for FE, env_override for CDR, etc.).
+
+Example templates:
+
+- If `FE` is top driver and evidence includes `ingress_path`: "Externally exposed via Ingress; review routes and auth boundaries."
+- If `CDR` is high with multiple `env_override` items: "Multiple environment overrides detected; drift risk across dev/staging/prod."
+- If `CV` is high: "Config changes frequently; consider stabilizing release cadence or tightening change controls."
+
+This often captures 60-80% of the explanatory value of an LLM with zero privacy/cost risk.
+
+Implementation status (in repo):
+
+- Exposed via `GET /api/overview` as `ruleSummaries` (map: service id -> `{headline, bullets}`) computed from top contributors `weight(metric) * normalized(metric)`.
+- Rendered in the dashboard service view as the "Deterministic Summary" card.
+
+==== Implementation Guidance
+
+- Start computed-on-the-fly: derive these in `/api/overview` (repo-level) and `GET /api/services/{id}/...` (service-level).
+- Add caching only if needed. For deterministic features, caching is usually optional.
+- Keep outputs small and structured so the dashboard can render them without complex logic.
 
 === 2) LLM-backed Explanations ("Explain This Score")
 
