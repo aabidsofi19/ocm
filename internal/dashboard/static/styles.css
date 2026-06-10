@@ -317,6 +317,61 @@ body {
   animation: fadeUp 300ms var(--ease) both;
 }
 
+/* ═══════════════════════════════════════════
+   Insights row
+   ═══════════════════════════════════════════ */
+.insights-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.card-body {
+  padding: 0 20px 18px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-family: var(--mono);
+  user-select: none;
+}
+
+.chip--high { border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08); color: #fecaca; }
+.chip--low { border-color: rgba(14, 165, 233, 0.35); background: rgba(14, 165, 233, 0.08); color: #bae6fd; }
+
+.muted {
+  color: var(--text-tertiary);
+  font-size: 13px;
+  padding-top: 10px;
+}
+
+.rule-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.rule-list li {
+  margin: 6px 0;
+}
+
 @keyframes fadeUp {
   from { opacity: 0; transform: translateY(6px); }
   to   { opacity: 1; transform: translateY(0); }
@@ -558,6 +613,15 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* ─── Movers delta styling ─── */
+.delta {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.delta-pos { color: rgba(239, 68, 68, 0.95); }
+.delta-neg { color: rgba(16, 185, 129, 0.95); }
+.delta-zero { color: var(--text-tertiary); }
+
 .table tbody tr { transition: background var(--duration) var(--ease); }
 .table tbody tr:hover td { background: var(--bg-hover); }
 .table tbody tr.selected td { background: var(--accent-subtle); }
@@ -684,6 +748,7 @@ body {
   .metric-grid { grid-template-columns: repeat(2, 1fr); }
   .chart-row { grid-template-columns: 1fr; }
   .card--half { margin-bottom: 16px; }
+  .insights-row { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 768px) {

@@ -314,6 +314,91 @@ function renderRepoOverview(ov) {
 
   // Update chart section headers
   updateChartHeaders(null);
+
+  // Deterministic insights
+  renderBiggestMovers(ov);
+  renderTrendAlerts(ov);
+
+  const row = $('#serviceInsightsRow');
+  if (row) row.style.display = 'none';
+
+  const ruleCard = $('#ruleSummaryCard');
+  if (ruleCard) ruleCard.style.display = 'none';
+}
+
+function renderBiggestMovers(ov) {
+  const card = $('#moversCard');
+  const body = $('#moversTableBody');
+  if (!card || !body) return;
+
+  const movers = ov?.biggestMovers || [];
+  if (!Array.isArray(movers) || movers.length === 0) {
+    card.style.display = 'none';
+    body.innerHTML = '';
+    return;
+  }
+
+  card.style.display = '';
+  body.innerHTML = '';
+
+  for (const m of movers) {
+    const tr = document.createElement('tr');
+    tr.style.cursor = 'pointer';
+    tr.addEventListener('click', () => {
+      switchView('overview');
+      selectService(m.serviceId);
+    });
+
+    const delta = Number(m.deltaOCM);
+    const cls = !isFinite(delta) || Math.abs(delta) < 1e-12
+      ? 'delta-zero'
+      : (delta > 0 ? 'delta-pos' : 'delta-neg');
+
+    tr.innerHTML = `
+      <td class="svc-name">${escapeHTML(m.name)}</td>
+      <td class="num">${fmt(m.prevOCM)}</td>
+      <td class="num">${fmt(m.nextOCM)}</td>
+      <td class="num"><span class="delta ${cls}">${delta >= 0 ? '+' : ''}${fmt(delta)}</span></td>
+    `;
+    body.appendChild(tr);
+  }
+}
+
+function renderTrendAlerts(ov) {
+  const card = $('#alertsCard');
+  const body = $('#alertsTableBody');
+  if (!card || !body) return;
+
+  const alerts = ov?.trendAlerts || [];
+  if (!Array.isArray(alerts) || alerts.length === 0) {
+    card.style.display = 'none';
+    body.innerHTML = '';
+    return;
+  }
+
+  card.style.display = '';
+  body.innerHTML = '';
+
+  for (const a of alerts) {
+    const tr = document.createElement('tr');
+    tr.style.cursor = 'pointer';
+    tr.addEventListener('click', () => {
+      switchView('overview');
+      selectService(a.serviceId);
+    });
+
+    const z = Number(a.z);
+    const cls = !isFinite(z) || Math.abs(z) < 1e-12 ? 'delta-zero' : (z > 0 ? 'delta-pos' : 'delta-neg');
+
+    tr.innerHTML = `
+      <td class="svc-name">${escapeHTML(a.name)}</td>
+      <td>${escapeHTML(a.metric || 'OCM')}</td>
+      <td class="num">${fmt(Number(a.baseline))}</td>
+      <td class="num">${fmt(Number(a.latest))}</td>
+      <td class="num"><span class="delta ${cls}">${isFinite(z) ? z.toFixed(2) : '--'}</span></td>
+    `;
+    body.appendChild(tr);
+  }
 }
 
 /* ─── Service-specific overview ─── */
@@ -321,13 +406,28 @@ function renderServiceOverview(ov) {
   const svcData = getSelectedServiceData();
   const svcName = getSelectedServiceName();
 
+  // Repo-only insight card.
+  const moversCard = $('#moversCard');
+  if (moversCard) moversCard.style.display = 'none';
+  const alertsCard = $('#alertsCard');
+  if (alertsCard) alertsCard.style.display = 'none';
+
+  // Summary card is service-only.
+  const ruleCard = $('#ruleSummaryCard');
+  if (ruleCard) ruleCard.style.display = '';
+
+  renderServiceInsights(svcData);
+
   // Page title
   $('#pageTitle').textContent = svcName || 'Service Overview';
 
   // Hero cards — service-specific
   const ocm = svcData?.ocm;
   $('#heroOCM').textContent = ocm != null ? fmt(ocm) : '--';
-  $('#heroOCMSub').textContent = svcName ? `Composite score for ${svcName}` : 'Service composite score';
+  const pOCM = svcData?.percentiles?.OCM;
+  $('#heroOCMSub').textContent = svcName
+    ? `Composite score for ${svcName}${pOCM != null ? ` (p${pOCM})` : ''}`
+    : 'Service composite score';
   // Show metric count for this service
   const metricCount = svcData?.metrics ? Object.keys(svcData.metrics).length : 0;
   $('#heroCountLabel').textContent = 'Metrics Active';
@@ -343,6 +443,9 @@ function renderServiceOverview(ov) {
 
   for (const m of METRICS) {
     const val = svcData?.metrics?.[m.key];
+    const p = svcData?.percentiles?.[m.key];
+    const badge = p != null ? `p${p}` : (svcName || 'svc');
+    const detail = p != null ? `${m.desc} · p${p}` : m.desc;
 
     const tile = document.createElement('div');
     tile.className = 'metric-tile';
@@ -351,11 +454,11 @@ function renderServiceOverview(ov) {
       <div class="metric-tile-indicator" style="background:${m.color}"></div>
       <div class="metric-tile-header">
         <span class="metric-tile-label">${m.key}</span>
-        <span class="metric-tile-badge">${svcName || 'svc'}</span>
+        <span class="metric-tile-badge">${badge}</span>
       </div>
       <div class="metric-tile-value">${fmtShort(val)}</div>
       <div class="metric-tile-sub">${m.label}</div>
-      <div class="metric-tile-detail">${m.desc}</div>
+      <div class="metric-tile-detail">${detail}</div>
       <div class="metric-tile-sparkline"><canvas height="32" data-metric="${m.key}"></canvas></div>
     `;
     tile.addEventListener('click', () => openEvidence(m.key));
@@ -364,6 +467,99 @@ function renderServiceOverview(ov) {
 
   // Update chart section headers
   updateChartHeaders(svcName);
+}
+
+function renderServiceInsights(svcData) {
+  const row = $('#serviceInsightsRow');
+  const outCard = $('#outliersCard');
+  const simCard = $('#similarCard');
+  const ruleCard = $('#ruleSummaryCard');
+  const ruleBody = $('#ruleSummaryBody');
+  if (!row || !outCard || !simCard) return;
+
+  if (!svcData) {
+    row.style.display = 'none';
+    outCard.style.display = 'none';
+    simCard.style.display = 'none';
+    if (ruleCard) ruleCard.style.display = 'none';
+    return;
+  }
+
+  // Rule-based summary (deterministic narrative)
+  if (ruleCard && ruleBody) {
+    const rs = state.overview?.ruleSummaries?.[String(svcData.id)] || state.overview?.ruleSummaries?.[svcData.id];
+    if (!rs || (!rs.headline && !Array.isArray(rs.bullets))) {
+      ruleCard.style.display = 'none';
+      ruleBody.innerHTML = '';
+    } else {
+      ruleCard.style.display = '';
+      const bullets = Array.isArray(rs.bullets) ? rs.bullets : [];
+      ruleBody.innerHTML = `
+        <div style="font-weight:600;color:var(--text-primary);margin-bottom:8px">${escapeHTML(rs.headline || '')}</div>
+        <ul class="rule-list">${bullets.map(b => `<li>${escapeHTML(b)}</li>`).join('')}</ul>
+      `;
+    }
+  }
+
+  // Outliers
+  const chips = $('#outliersChips');
+  const empty = $('#outliersEmpty');
+  const outs = Array.isArray(svcData.outliers) ? svcData.outliers : [];
+  if (chips) chips.innerHTML = '';
+
+  if (outs.length === 0) {
+    outCard.style.display = '';
+    if (empty) empty.style.display = '';
+  } else {
+    outCard.style.display = '';
+    if (empty) empty.style.display = 'none';
+    for (const o of outs) {
+      const el = document.createElement('span');
+      const dir = String(o.direction || '').toLowerCase();
+      const cls = dir === 'low' ? 'chip chip--low' : 'chip chip--high';
+      const z = Number(o.z);
+      const zStr = isFinite(z) ? z.toFixed(2) : '--';
+      const valStr = fmtShort(o.value);
+      el.className = cls;
+      el.textContent = `${o.metric} ${dir} (z=${zStr}, v=${valStr})`;
+      chips?.appendChild(el);
+    }
+  }
+
+  // Similar services
+  const body = $('#similarTableBody');
+  const sims = Array.isArray(svcData.similarServices) ? svcData.similarServices : [];
+  if (body) body.innerHTML = '';
+
+  if (sims.length === 0) {
+    simCard.style.display = 'none';
+  } else {
+    simCard.style.display = '';
+    for (const n of sims) {
+      const tr = document.createElement('tr');
+      tr.style.cursor = 'pointer';
+      tr.addEventListener('click', () => {
+        switchView('overview');
+        selectService(n.serviceId);
+      });
+      const dist = Number(n.distance);
+      const distStr = isFinite(dist) ? dist.toFixed(3) : '--';
+      const diffs = Array.isArray(n.diffs) ? n.diffs : [];
+      const diffTxt = diffs.length
+        ? diffs.map(d => `${d.metric}:${(Number(d.delta) >= 0 ? '+' : '')}${Number(d.delta).toFixed(2)}`).join('  ')
+        : '--';
+
+      tr.innerHTML = `
+        <td class="svc-name">${escapeHTML(n.name)}</td>
+        <td class="num">${distStr}</td>
+        <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis">${escapeHTML(diffTxt)}</td>
+      `;
+      body?.appendChild(tr);
+    }
+  }
+
+  // Row visibility
+  row.style.display = (outCard.style.display !== 'none' || simCard.style.display !== 'none') ? '' : 'none';
 }
 
 function updateChartHeaders(svcName) {
@@ -403,8 +599,11 @@ function renderServicesTable() {
     const ocmDisplay = ocm != null ? fmt(ocm) : '--';
     const ocmPct = ocm != null ? Math.min(ocm * 100, 100) : 0;
 
+    const pOCM = s.percentiles?.OCM;
+    const svcLabel = pOCM != null ? `${escapeHTML(s.name)} <span class="metric-tile-badge" style="margin-left:8px">p${pOCM}</span>` : escapeHTML(s.name);
+
     tr.innerHTML = `
-      <td class="svc-name">${escapeHTML(s.name)}</td>
+      <td class="svc-name">${svcLabel}</td>
       <td class="num">${fmtShort(s.metrics?.CSA)}</td>
       <td class="num">${fmtShort(s.metrics?.DD)}</td>
       <td class="num">${fmtShort(s.metrics?.DB)}</td>

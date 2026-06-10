@@ -85,6 +85,89 @@
           <!-- Filled dynamically -->
         </div>
 
+        <!-- Deterministic insights: movers -->
+        <div class="card card--wide" id="moversCard" style="display:none">
+          <div class="card-header">
+            <h3 class="card-title">Biggest Movers Since Last Run</h3>
+            <p class="card-sub">Largest absolute changes in composite OCM score (latest two points per service)</p>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="moversTable">
+              <thead>
+                <tr>
+                  <th>Service</th>
+                  <th class="num">Prev</th>
+                  <th class="num">Now</th>
+                  <th class="num">Delta</th>
+                </tr>
+              </thead>
+              <tbody id="moversTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Deterministic insights: trend alerts (repo-level) -->
+        <div class="card card--wide" id="alertsCard" style="display:none">
+          <div class="card-header">
+            <h3 class="card-title">Trend Alerts</h3>
+            <p class="card-sub">Services with unusual OCM changes vs their own recent history (rolling median + MAD)</p>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="alertsTable">
+              <thead>
+                <tr>
+                  <th>Service</th>
+                  <th>Metric</th>
+                  <th class="num">Baseline</th>
+                  <th class="num">Latest</th>
+                  <th class="num">z</th>
+                </tr>
+              </thead>
+              <tbody id="alertsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Deterministic insights: service outliers + similar services -->
+        <div class="card card--wide" id="ruleSummaryCard" style="display:none">
+          <div class="card-header">
+            <h3 class="card-title">Deterministic Summary</h3>
+            <p class="card-sub">Rule-based narrative derived from top metric contributors and percentiles</p>
+          </div>
+          <div class="card-body" id="ruleSummaryBody"></div>
+        </div>
+
+        <div class="insights-row" id="serviceInsightsRow" style="display:none">
+          <div class="card card--half" id="outliersCard" style="display:none">
+            <div class="card-header">
+              <h3 class="card-title">Cohort Outliers</h3>
+              <p class="card-sub">Robust flags vs other services (median + MAD)</p>
+            </div>
+            <div class="card-body">
+              <div class="chips" id="outliersChips"></div>
+              <div class="muted" id="outliersEmpty" style="display:none">No strong outliers detected for this service.</div>
+            </div>
+          </div>
+          <div class="card card--half" id="similarCard" style="display:none">
+            <div class="card-header">
+              <h3 class="card-title">Similar Services</h3>
+              <p class="card-sub">Nearest neighbors by normalized metric profile</p>
+            </div>
+            <div class="table-wrap">
+              <table class="table" id="similarTable">
+                <thead>
+                  <tr>
+                    <th>Service</th>
+                    <th class="num">Distance</th>
+                    <th>Top Diffs</th>
+                  </tr>
+                </thead>
+                <tbody id="similarTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
         <!-- Score trend chart -->
         <div class="card card--wide" id="trendCard">
           <div class="card-header">
