@@ -226,6 +226,51 @@ func (s *Store) GetMetricSeries(ctx context.Context, serviceID int64, metricType
 	return out, rows.Err()
 }
 
+// GetMetricTail returns up to the last N points for a metric series.
+// Points are returned in chronological (ascending) order.
+func (s *Store) GetMetricTail(ctx context.Context, serviceID int64, metricType model.MetricType, limit int) ([]model.MetricPoint, error) {
+	if limit <= 0 {
+		return []model.MetricPoint{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT metric_type, metric_value, timestamp
+		 FROM metrics
+		 WHERE service_id=? AND metric_type=?
+		 ORDER BY timestamp DESC
+		 LIMIT ?`,
+		serviceID, string(metricType), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var rev []model.MetricPoint
+	for rows.Next() {
+		var (
+			mt string
+			v  float64
+			ts string
+		)
+		if err := rows.Scan(&mt, &v, &ts); err != nil {
+			return nil, err
+		}
+		pt, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			return nil, err
+		}
+		rev = append(rev, model.MetricPoint{MetricType: model.MetricType(mt), Value: v, Timestamp: pt})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Reverse into ascending time order.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, nil
+}
+
 func (s *Store) GetScoreSeries(ctx context.Context, serviceID int64) ([]model.ScorePoint, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT ocm_score, timestamp FROM composite_scores WHERE service_id=? ORDER BY timestamp ASC`,
@@ -251,4 +296,48 @@ func (s *Store) GetScoreSeries(ctx context.Context, serviceID int64) ([]model.Sc
 		out = append(out, model.ScorePoint{Score: score, Timestamp: pt})
 	}
 	return out, rows.Err()
+}
+
+// GetScoreTail returns up to the last N points for a service score series.
+// Points are returned in chronological (ascending) order.
+func (s *Store) GetScoreTail(ctx context.Context, serviceID int64, limit int) ([]model.ScorePoint, error) {
+	if limit <= 0 {
+		return []model.ScorePoint{}, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT ocm_score, timestamp
+		 FROM composite_scores
+		 WHERE service_id=?
+		 ORDER BY timestamp DESC
+		 LIMIT ?`,
+		serviceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var rev []model.ScorePoint
+	for rows.Next() {
+		var (
+			score float64
+			ts    string
+		)
+		if err := rows.Scan(&score, &ts); err != nil {
+			return nil, err
+		}
+		pt, err := time.Parse(time.RFC3339Nano, ts)
+		if err != nil {
+			return nil, err
+		}
+		rev = append(rev, model.ScorePoint{Score: score, Timestamp: pt})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Reverse into ascending time order.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev, nil
 }
