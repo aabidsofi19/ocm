@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="540" viewBox="0 0 980 540">
+<rect width="980" height="540" fill="white"/>
+<text x="150" y="40" font-size="26" font-family="Arial, sans-serif" font-weight="700" fill="#111827">Percentile profiles of the top 5 services</text>
+<text x="150" y="62" font-size="14" font-family="Arial, sans-serif" fill="#4b5563">Algorithm output from cohort percentile ranking; values are shown on a 0-100 scale.</text>
+<line x1="150" y1="470.0" x2="930" y2="470.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="138" y="474.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">0</text>
+<line x1="150" y1="394.0" x2="930" y2="394.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="138" y="398.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">20</text>
+<line x1="150" y1="318.0" x2="930" y2="318.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="138" y="322.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">40</text>
+<line x1="150" y1="242.0" x2="930" y2="242.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="138" y="246.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">60</text>
+<line x1="150" y1="166.0" x2="930" y2="166.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="138" y="170.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">80</text>
+<line x1="150" y1="90.0" x2="930" y2="90.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="138" y="94.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">100</text>
+<text x="228.0" y="494" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">api</text>
+<rect x="158.0" y="90.0" width="16.0" height="380.0" rx="3" fill="#635bff"/>
+<rect x="178.0" y="280.0" width="16.0" height="190.0" rx="3" fill="#0ea5e9"/>
+<rect x="198.1" y="90.0" width="16.0" height="380.0" rx="3" fill="#8b5cf6"/>
+<rect x="218.1" y="470.0" width="16.0" height="0.0" rx="3" fill="#f59e0b"/>
+<rect x="238.2" y="135.6" width="16.0" height="334.4" rx="3" fill="#ef4444"/>
+<rect x="258.2" y="135.6" width="16.0" height="334.4" rx="3" fill="#10b981"/>
+<text x="384.0" y="494" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">gateway</text>
+<rect x="314.0" y="135.6" width="16.0" height="334.4" rx="3" fill="#635bff"/>
+<rect x="334.0" y="90.0" width="16.0" height="380.0" rx="3" fill="#0ea5e9"/>
+<rect x="354.1" y="420.6" width="16.0" height="49.4" rx="3" fill="#8b5cf6"/>
+<rect x="374.1" y="230.6" width="16.0" height="239.4" rx="3" fill="#f59e0b"/>
+<rect x="394.2" y="90.0" width="16.0" height="380.0" rx="3" fill="#ef4444"/>
+<rect x="414.2" y="90.0" width="16.0" height="380.0" rx="3" fill="#10b981"/>
+<text x="540.0" y="494" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">web</text>
+<rect x="470.0" y="230.6" width="16.0" height="239.4" rx="3" fill="#635bff"/>
+<rect x="490.0" y="185.0" width="16.0" height="285.0" rx="3" fill="#0ea5e9"/>
+<rect x="510.1" y="185.0" width="16.0" height="285.0" rx="3" fill="#8b5cf6"/>
+<rect x="530.1" y="135.6" width="16.0" height="334.4" rx="3" fill="#f59e0b"/>
+<rect x="550.2" y="230.6" width="16.0" height="239.4" rx="3" fill="#ef4444"/>
+<rect x="570.2" y="185.0" width="16.0" height="285.0" rx="3" fill="#10b981"/>
+<text x="696.0" y="494" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">catalog</text>
+<rect x="626.0" y="185.0" width="16.0" height="285.0" rx="3" fill="#635bff"/>
+<rect x="646.0" y="325.6" width="16.0" height="144.4" rx="3" fill="#0ea5e9"/>
+<rect x="666.1" y="135.6" width="16.0" height="334.4" rx="3" fill="#8b5cf6"/>
+<rect x="686.1" y="325.6" width="16.0" height="144.4" rx="3" fill="#f59e0b"/>
+<rect x="706.2" y="280.0" width="16.0" height="190.0" rx="3" fill="#ef4444"/>
+<rect x="726.2" y="375.0" width="16.0" height="95.0" rx="3" fill="#10b981"/>
+<text x="852.0" y="494" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">worker</text>
+<rect x="782.0" y="420.6" width="16.0" height="49.4" rx="3" fill="#635bff"/>
+<rect x="802.0" y="135.6" width="16.0" height="334.4" rx="3" fill="#0ea5e9"/>
+<rect x="822.1" y="230.6" width="16.0" height="239.4" rx="3" fill="#8b5cf6"/>
+<rect x="842.1" y="90.0" width="16.0" height="380.0" rx="3" fill="#f59e0b"/>
+<rect x="862.2" y="185.0" width="16.0" height="285.0" rx="3" fill="#ef4444"/>
+<rect x="882.2" y="280.0" width="16.0" height="190.0" rx="3" fill="#10b981"/>
+<rect x="650" y="75" width="14" height="14" rx="2" fill="#635bff"/>
+<text x="672" y="86" font-size="13" font-family="Arial, sans-serif" fill="#374151">CSA</text>
+<rect x="650" y="97" width="14" height="14" rx="2" fill="#0ea5e9"/>
+<text x="672" y="108" font-size="13" font-family="Arial, sans-serif" fill="#374151">DD</text>
+<rect x="650" y="119" width="14" height="14" rx="2" fill="#8b5cf6"/>
+<text x="672" y="130" font-size="13" font-family="Arial, sans-serif" fill="#374151">DB</text>
+<rect x="650" y="141" width="14" height="14" rx="2" fill="#f59e0b"/>
+<text x="672" y="152" font-size="13" font-family="Arial, sans-serif" fill="#374151">CV</text>
+<rect x="650" y="163" width="14" height="14" rx="2" fill="#ef4444"/>
+<text x="672" y="174" font-size="13" font-family="Arial, sans-serif" fill="#374151">FE</text>
+<rect x="650" y="185" width="14" height="14" rx="2" fill="#10b981"/>
+<text x="672" y="196" font-size="13" font-family="Arial, sans-serif" fill="#374151">CDR</text>
+</svg>

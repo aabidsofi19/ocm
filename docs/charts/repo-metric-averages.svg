@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="520" viewBox="0 0 900 520">
+<rect width="900" height="520" fill="white"/>
+<text x="90" y="40" font-size="26" font-family="Arial, sans-serif" font-weight="700" fill="#111827">Average metric values across the repository</text>
+<text x="90" y="62" font-size="14" font-family="Arial, sans-serif" fill="#4b5563">Repo-level means for CSA, DD, DB, CV, FE, and CDR from the online-store dataset.</text>
+<line x1="90" y1="430.0" x2="860" y2="430.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="434.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">0.0</text>
+<line x1="90" y1="360.0" x2="860" y2="360.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="364.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">3.6</text>
+<line x1="90" y1="290.0" x2="860" y2="290.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="294.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">7.2</text>
+<line x1="90" y1="220.0" x2="860" y2="220.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="224.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">10.9</text>
+<line x1="90" y1="150.0" x2="860" y2="150.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="154.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">14.5</text>
+<line x1="90" y1="80.0" x2="860" y2="80.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="78" y="84.0" text-anchor="end" font-size="12" font-family="Arial, sans-serif" fill="#6b7280">18.1</text>
+<rect x="114.4" y="80.0" width="79.6" height="350.0" rx="6" fill="#635bff"/>
+<text x="154.2" y="454" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">CSA</text>
+<text x="154.2" y="70.0" text-anchor="middle" font-size="13" font-family="Arial, sans-serif" fill="#1f2937">18.11</text>
+<rect x="242.7" y="395.6" width="79.6" height="34.4" rx="6" fill="#0ea5e9"/>
+<text x="282.5" y="454" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">DD</text>
+<text x="282.5" y="385.6" text-anchor="middle" font-size="13" font-family="Arial, sans-serif" fill="#1f2937">1.78</text>
+<rect x="371.1" y="316.2" width="79.6" height="113.8" rx="6" fill="#8b5cf6"/>
+<text x="410.8" y="454" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">DB</text>
+<text x="410.8" y="306.2" text-anchor="middle" font-size="13" font-family="Arial, sans-serif" fill="#1f2937">5.89</text>
+<rect x="499.4" y="430.0" width="79.6" height="0.0" rx="6" fill="#f59e0b"/>
+<text x="539.2" y="454" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">CV</text>
+<text x="539.2" y="420.0" text-anchor="middle" font-size="13" font-family="Arial, sans-serif" fill="#1f2937">0.00</text>
+<rect x="627.7" y="387.1" width="79.6" height="42.9" rx="6" fill="#ef4444"/>
+<text x="667.5" y="454" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">FE</text>
+<text x="667.5" y="377.1" text-anchor="middle" font-size="13" font-family="Arial, sans-serif" fill="#1f2937">2.22</text>
+<rect x="756.1" y="417.1" width="79.6" height="12.9" rx="6" fill="#10b981"/>
+<text x="795.8" y="454" text-anchor="middle" font-size="14" font-family="Arial, sans-serif" font-weight="700" fill="#111827">CDR</text>
+<text x="795.8" y="407.1" text-anchor="middle" font-size="13" font-family="Arial, sans-serif" fill="#1f2937">0.67</text>
+</svg>

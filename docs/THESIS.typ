@@ -242,7 +242,7 @@
   abbreviations: abbreviations,
 
   abstract: [
-    Modern distributed systems often fail not because of algorithmic defects in code, but because the operational surface area of deploying and running many services becomes difficult to reason about: configuration sprawl, deep dependency chains, frequent change, external exposure, and drift between environments. This thesis presents the Operational Complexity Meter (OCM), a single-binary Go tool that analyzes a repository of Kubernetes YAML manifests and Git history, computes a set of service-level operational complexity metrics, normalizes them across the repository cohort, and aggregates them into a composite OCM score. OCM persists results as time series in SQLite and exposes a local HTTP JSON API and dashboard with metric drill-down and evidence traceability. The central claim is not that operational complexity is fully captured by static artifacts, but that a transparent, evidence-backed approximation can provide actionable ranking, trend tracking, and a systematic starting point for improving operability.
+    Modern distributed systems often fail not because of algorithmic defects in code, but because the operational surface area of deploying and running many services becomes difficult to reason about: configuration sprawl, deep dependency chains, frequent change, external exposure, and drift between environments. This thesis presents the Operational Complexity Meter (OCM), a single-binary Go tool that analyzes a repository of Kubernetes YAML manifests and Git history, computes a set of service-level operational complexity metrics, normalizes them across the repository cohort, and aggregates them into a composite OCM score. OCM persists results as time series in SQLite and exposes a local HTTP JSON API and dashboard with metric drill-down and evidence traceability. Beyond score computation, the system also provides a deterministic, non-LLM analytics layer: percentiles, outlier flags, nearest-neighbor similarity, trend alerts, and rule-based summaries that make the output behave like a lightweight operational analytics report. The central claim is not that operational complexity is fully captured by static artifacts, but that a transparent, evidence-backed approximation can provide actionable ranking, trend tracking, and a systematic starting point for improving operability.
 
     #parbreak()
     *Keywords:* operational complexity; Kubernetes; microservices; configuration analysis; dependency graphs; Git mining; composite scoring; evidence traceability.
@@ -286,6 +286,7 @@ This thesis contributes:
 + Deterministic dependency analysis under cycles via SCC condensation and DAG longest-path computation.
 + An end-to-end single-binary implementation (Go + embedded SQLite + embedded dashboard).
 + An evidence-first computation approach that records auditable, source-linked items per metric.
++ A deterministic, non-LLM analytical layer that adds ranking, cohort comparison, similarity search, anomaly flagging, and concise rule-based narratives on top of the metric engine.
 
 == Research Questions
 
@@ -371,6 +372,7 @@ OCM scans a repository directory and:
 + Computes a composite OCM score as a weighted sum of normalized metrics.
 + Persists metrics, scores, and evidence to SQLite as time series.
 + Serves a local HTTP JSON API and an embedded dashboard.
++ Produces report-like deterministic analytics including percentiles, outlier flags, nearest-neighbor service matching, biggest-mover summaries, trend alerts, and rule-based summaries.
 
 // =====================================================
 // 4. Data Model and Service Identification
@@ -655,9 +657,242 @@ OCM stores time-series metric points and composite scores per service per run, p
 
 The embedded HTTP API exposes health, service listing, overview aggregates, per-service score series, per-service metric series, and evidence endpoints.
 
+For analytics-style consumption, `GET /overview` acts as a compact feature-report endpoint. In addition to aggregates and latest service metrics, it returns:
+
++ `services[].percentiles`: cohort percentile rank (`0..100`) for each metric and for OCM.
++ `services[].outliers`: robust anomaly flags using median and MAD-derived z-scores.
++ `services[].similarServices`: nearest neighbors in normalized six-dimensional metric space.
++ `biggestMovers`: services with largest absolute run-to-run composite-score deltas.
++ `trendAlerts`: services whose latest OCM diverges strongly from their own recent history.
++ `ruleSummaries`: deterministic narrative summaries derived from top weighted contributors.
+
+These fields are intentionally structured so the same backend output supports the dashboard, ad-hoc scripting, and report generation.
+
+```json
+{
+  "service": "api",
+  "ocm": 0.679,
+  "percentiles": {"CSA": 100, "DB": 100, "FE": 88, "OCM": 100},
+  "outliers": [{"metric": "DB", "direction": "high", "z": 4.047}],
+  "similarServices": [{"name": "web", "distance": 0.446}],
+  "ruleSummary": {"headline": "Primary drivers: CSA, DB"}
+}
+```
+
 == Dashboard
 
-The dashboard is served as embedded static assets and provides per-service drill-down with evidence.
+The dashboard is served as embedded static assets and provides per-service drill-down with evidence. Functionally, it is not only a viewer for raw metrics; it also behaves as a compact operational analytics report. Repo-wide pages provide aggregate scorecards and change/anomaly summaries, while service pages provide normalized profiles, raw-value charts, evidence drill-down, and deterministic interpretation cards.
+
+== Deterministic Non-LLM Analytical Features
+
+The implemented analytical layer is deliberately "AI-like" in usefulness while remaining fully deterministic and auditable. Instead of generating opaque outputs, it applies standard data-analysis techniques over the latest service cohort and the stored time series.
+
+#figure(
+  table(
+    columns: (1.5fr, 1.5fr, 1.6fr, 2.4fr),
+    table.header([Feature], [Technique], [Primary Input], [Output / User Value]),
+    [Repo percentiles], [Rank-based cohort comparison], [Latest metric and OCM values], [Shows whether a service is extreme or typical relative to peers (for example, `FE p95`).],
+    [Cross-sectional outliers], [Median + MAD robust z-score], [Latest cohort values], [Flags unusually high or low services without assuming a normal distribution.],
+    [Similar services], [Nearest neighbors in normalized 6D metric space], [Normalized latest metric vectors], [Finds peers with comparable complexity shape and reports the top differing dimensions.],
+    [Biggest movers], [Run-to-run delta ranking], [Latest two composite-score points per service], [Surfaces services whose complexity changed most between runs.],
+    [Trend alerts], [Rolling median + MAD vs own history], [Recent OCM time series], [Highlights services whose newest score deviates sharply from their own baseline.],
+    [Rule-based summary], [Template-driven deterministic narrative], [Top weighted contributors + percentiles], [Provides a short explanation of why a service is complex without calling an LLM.],
+  ),
+  caption: [Deterministic non-LLM analytical features built on top of OCM's metric store.],
+)
+
+This design choice is important for the thesis: the system's "intelligence" is not limited to hosted LLM explanations. Most of the actionable behavior comes from classical analytics on a well-defined feature vector:
+
+$ v_s = ["CSA", "DD", "DB", "CV", "FE", "CDR"] $
+
+for each service `s`, together with the normalized form of that vector and the historical OCM time series.
+
+=== Analytical Data Shape
+
+To make the feature layer rigorous, it is useful to specify the shape of the data that flows through it. The analytical layer operates over a small number of repeated records rather than over arbitrary unstructured data.
+
+#figure(
+  table(
+    columns: (1.4fr, 1.8fr, 2.8fr),
+    table.header([Record], [Granularity], [Fields / Shape]),
+    [Service summary], [One row per service in latest run], [`{id, name, metrics: {CSA, DD, DB, CV, FE, CDR}, ocm, percentiles, outliers, similarServices}`],
+    [Metric series], [One row per service-metric-timepoint], [`{metricType, value, timestamp}`],
+    [Score series], [One row per service-timepoint], [`{score, timestamp}`],
+    [Evidence item], [One row per service-metric-evidence datapoint], [`{metricType, component, key, value, sourcePath, manifestKind, manifestName}`],
+    [Trend alert], [One row per anomalous service], [`{serviceId, name, metric, direction, z, latest, baseline, count}`],
+    [Rule summary], [One row per service], [`{headline, bullets[]}`],
+    [LLM explain input], [One row per service per run], [`{service, runAt, metrics: {raw, normalized, score}, evidence}`],
+    [LLM explain output], [One row per cached explanation], [`{headline, drivers[], evidence[], confidence}`],
+  ),
+  caption: [Primary data shapes used by the analytical and AI explanation layers.],
+)
+
+The most important modeling choice is that OCM's deterministic analytics are driven by *latest-run cohort snapshots* plus *small time-series tails*. This sharply limits ambiguity: percentiles, outliers, and nearest neighbors are computed on the latest cohort, while mover and alert features operate on short, explicitly bounded histories.
+
+=== Feature Algorithms and Analysis
+
+The non-LLM analytical layer is implemented as a set of deterministic transforms over the persisted metric tables. Each feature is defined below in terms of: input data shape, algorithm, output structure, and analytical interpretation.
+
+==== Percentile Ranking
+
+*Input:* latest metric values across the run cohort.
+
+For metric `m`, let the sorted latest values be `x_(1) <= x_(2) <= ... <= x_(n)`. If service `s` is at zero-based sorted index `i`, OCM reports:
+
+$ p_s = "round"(100 * i / (n - 1)) $
+
+with the special case `p_s = 100` when `n <= 1`.
+
+*Output shape:* integer percentile in `[0, 100]` for each metric and for OCM itself.
+
+*Interpretation:* percentile ranking is chosen because it is easy to explain to readers and stakeholders. Saying "FE is p88" is more interpretable than reporting a standardized residual. Percentiles answer a relative question: *where does this service sit within its current repository cohort?*
+
+*Limitations:* percentile values are cohort-relative and therefore should not be compared across repositories unless cohorts are harmonized. Tied values are ordered by their position in the sorted list rather than by a special tie-adjusted estimator; for the intended dashboard/report use this is acceptable.
+
+==== Cross-sectional Outlier Detection
+
+*Input:* latest cohort values for each metric and for OCM.
+
+OCM uses a robust z-score centered on the cohort median:
+
+$ z_r = 0.6745 * (x - "median") / "MAD" $
+
+where `MAD` is the median absolute deviation. If `MAD = 0`, OCM falls back to mean absolute deviation from the median in order to avoid division by zero while still surfacing strong outliers in zero-heavy cohorts.
+
+Flagging rule:
+
+$ |z_r| >= 3.5 $
+
+*Output shape:* up to three strongest outlier flags per service, each with `(metric, direction, z, value)`.
+
+*Interpretation:* robust statistics are preferred because repository metrics are often heavy-tailed: a few services may dominate CSA, DB, or FE. Median/MAD therefore provides a better baseline than mean/std for skewed operational data.
+
+*Limitations:* this is a snapshot-based detector rather than a temporal anomaly model. It answers "unusual relative to peers *now*," not "unusual relative to past behavior."
+
+==== Similar-service Retrieval
+
+*Input:* normalized latest vectors `v_s in [0,1]^6`.
+
+For services `a` and `b`, OCM computes an average Euclidean distance:
+
+$ d(a,b) = sqrt((1 / |M|) sum_(m in M) (v_a(m) - v_b(m))^2) $
+
+where `M = {CSA, DD, DB, CV, FE, CDR}`.
+
+OCM then returns the top-`k` nearest neighbors (`k = 5` in the current implementation) and reports the two metric dimensions with largest absolute normalized difference.
+
+*Output shape:* `[{serviceId, name, distance, diffs[]}]`.
+
+*Interpretation:* this feature is useful for comparative reasoning. It lets a reader ask: "which other services look operationally similar?" That, in turn, supports pattern discovery, prioritization, and peer comparison.
+
+*Complexity:* nearest-neighbor search is implemented with an exact quadratic scan over the cohort, which is appropriate for the current scale. A guardrail disables this computation when the cohort exceeds 1500 services.
+
+==== Biggest-mover Detection
+
+*Input:* the two most recent OCM points per service.
+
+For service `s`, OCM computes:
+
+$ Delta_"OCM"(s) = "OCM"_t(s) - "OCM"_(t-1)(s) $
+
+and ranks services by `|Delta_"OCM"|`.
+
+*Output shape:* repo-level list of `[{serviceId, name, prevOCM, nextOCM, deltaOCM}]`.
+
+*Interpretation:* this is a change-detection view, not an outlier detector. It identifies the services that changed most between the latest two runs, regardless of whether they are currently high or low in absolute complexity.
+
+*Limitations:* the feature requires at least two persisted runs. In a single-run evaluation it correctly returns an empty list.
+
+==== Trend-alert Detection
+
+*Input:* a short OCM history per service.
+
+The implementation currently analyzes only OCM, not each constituent metric. For each service, it uses up to the last `K+1 = 9` points, treating the last point as the observation and the previous `K = 8` as the baseline window. Let `x_t` be the newest score and `B = {x_(t-K), ..., x_(t-1)}` the baseline.
+
+OCM computes a robust z-score of `x_t` relative to the median and MAD of `B` and emits an alert when:
+
+$ |z_r(x_t; B)| >= 3.0 $
+
+with a minimum history requirement of six total points.
+
+*Output shape:* `[{serviceId, name, metric: "OCM", direction, z, latest, baseline, count}]`.
+
+*Interpretation:* this feature answers a temporal question rather than a cohort question: *is the latest score unusual for this service relative to its own recent behavior?*
+
+*Limitations:* with short histories the alert should be interpreted as a heuristic signal, not as a formal statistical guarantee.
+
+==== Rule-based Deterministic Summary
+
+*Input:* normalized latest metric vector and metric percentiles.
+
+For service `s` and metric `m`, OCM computes a contribution score:
+
+$ c_(s,m) = w_m * "norm"_m(s) $
+
+where `w_m` is the composite-score weight. It selects the top contributors and maps them through fixed narrative templates; for example, high FE yields an exposure-oriented explanation and high CDR yields a drift-oriented explanation.
+
+*Output shape:* `{headline, bullets[]}`.
+
+*Interpretation:* this feature deliberately turns quantitative results into short prose while remaining deterministic. It behaves like a compact analyst note rather than like a generative model.
+
+*Analytical role:* this is a useful midpoint between raw numbers and full LLM generation. It lowers reading effort while preserving traceability to specific metrics and percentiles.
+
+==== LLM-backed Explanation as Structured Post-processing
+
+OCM also supports a hosted explanation layer, but the implementation is intentionally constrained. The LLM does not observe full manifests. Instead, it receives a small redacted structure:
+
+```json
+{
+  "service": {"id": 1, "name": "api"},
+  "runAt": "2026-06-11T09:52:00Z",
+  "metrics": {
+    "raw": {"CSA": 25, "DD": 2, "DB": 11, "CV": 0, "FE": 4, "CDR": 2},
+    "normalized": {"CSA": 1.0, "DD": 0.5, "DB": 1.0, "CV": 0.0, "FE": 0.57, "CDR": 1.0},
+    "score": 0.679
+  },
+  "evidence": {
+    "CSA": [{"component": "env", "detail": "Environment key: DB_HOST"}],
+    "FE": [{"component": "external_integration", "detail": "External integration: api"}]
+  }
+}
+```
+
+The generated output must satisfy a strict contract:
+
+```json
+{
+  "headline": "High exposure and drift risk",
+  "drivers": [
+    {"metric": "FE", "normalized": 0.92, "why": "Externally reachable via ingress or service exposure"}
+  ],
+  "evidence": ["Ingress endpoint: payments-ing"],
+  "confidence": "medium"
+}
+```
+
+The server validates the output, clamps normalized values to `[0,1]`, rejects unknown metrics, limits list lengths, and caches the result by `(service, run, kind, model, promptVersion, inputHash)`. As a result, the LLM feature is analytically framed as *structured explanation over deterministic features*, not as an uncontrolled predictive model.
+
+The thesis emphasizes analytical visualizations derived from the stored datapoints rather than UI screenshots. The following figures are generated directly from the `GET /api/overview` output of the `online-store` evaluation run.
+
+#figure(
+  image("./charts/repo-metric-averages.svg", width: 100%),
+  caption: [Repository-level average metric values. CSA dominates the aggregate profile in this dataset, while CV remains zero because the sample run contains no observed Git-driven volatility in the configured window.],
+)
+
+#figure(
+  image("./charts/ocm-ranking.svg", width: 100%),
+  caption: [Per-service OCM ranking. This figure makes the relative separation between the top two services (`api`, `gateway`) and the rest of the cohort immediately visible.],
+)
+
+#figure(
+  image("./charts/normalized-metric-heatmap.svg", width: 100%),
+  caption: [Heatmap of min-max normalized metric values by service. This is the cohort-normalized feature space used by the composite score, percentile analysis, and nearest-neighbor comparisons.],
+)
+
+#figure(
+  image("./charts/top5-percentile-profiles.svg", width: 100%),
+  caption: [Percentile profiles for the top five services. This visualizes the direct output of the percentile-ranking algorithm and highlights how `api` and `gateway` peak on different metric dimensions.],
+)
 
 // Optional: include the Phase-2 architecture figure as an additional visual.
 #figure(
@@ -679,11 +914,136 @@ OCM includes unit and integration tests for parsing, graph computations, normali
 
 This thesis distinguishes engineering correctness from empirical validity.
 
-Planned evaluations (to be completed with a concrete dataset):
+=== Evaluation Dataset and Run Configuration
 
-+ Face-validity review: inspect top-N services per metric and validate evidence plausibility.
-+ Sensitivity analysis: vary weight vectors and small heuristic rules; observe stability.
-+ Stability analysis: repeated runs on unchanged inputs; controlled edits that should affect only one dimension.
+To make the thesis concrete, the implemented system was run against the repository fixture `testdata/online-store`, which contains nine Kubernetes-oriented services:
+
++ `api`
++ `cache`
++ `cart`
++ `catalog`
++ `db`
++ `gateway`
++ `payment`
++ `web`
++ `worker`
+
+Run configuration:
+
++ Repository: `./testdata/online-store`
++ Service identity: `--service-key dir`
++ Database: `/tmp/ocm-thesis.sqlite`
++ Metrics enabled: CSA, DD, DB, CV, FE, CDR
++ Resulting cohort size: 9 services
+
+Repo-level aggregate outputs from `GET /api/overview`:
+
+#figure(
+  table(
+    columns: (1.7fr, 1fr, 1fr),
+    table.header([Measure], [Value], [Interpretation]),
+    [Average OCM], [0.306], [Mean composite operational complexity across the nine-service cohort.],
+    [Average CSA], [18.11], [Average number of configuration-surface contributors per service.],
+    [Average DD], [1.78], [Average longest dependency-chain depth.],
+    [Average DB], [5.89], [Average direct dependency breadth.],
+    [Average FE], [2.22], [Average number of exposure events / integrations.],
+    [Average CDR], [0.67], [Average environment-specific override count.],
+    [Average CV], [0.00], [No Git-history volatility was observed in this demo fixture during the run.],
+  ),
+  caption: [Repo-level aggregate outputs for the `online-store` evaluation dataset.],
+)
+
+=== Service Ranking and Comparative Output
+
+The service-comparison output already resembles a compact analytics report: it presents the raw feature vector for each service together with the composite ranking.
+
+#figure(
+  table(
+    columns: (1.4fr, 0.8fr, 0.7fr, 0.7fr, 0.7fr, 0.7fr, 0.8fr, 0.8fr),
+    table.header([Service], [OCM], [CSA], [DD], [DB], [FE], [CDR], [OCM Percentile]),
+    [api], [0.679], [25], [2], [11], [4], [2], [p100],
+    [gateway], [0.641], [23], [4], [4], [7], [2], [p88],
+    [web], [0.380], [18], [3], [6], [2], [1], [p75],
+    [catalog], [0.300], [21], [1], [8], [2], [0], [p63],
+    [worker], [0.259], [15], [3], [5], [3], [0], [p50],
+    [db], [0.195], [17], [0], [5], [1], [1], [p38],
+    [payment], [0.182], [16], [2], [5], [1], [0], [p25],
+    [cart], [0.093], [16], [1], [4], [0], [0], [p13],
+    [cache], [0.024], [12], [0], [5], [0], [0], [p0],
+  ),
+  caption: [Latest service ranking for the `online-store` dataset. Higher OCM indicates greater relative operational complexity within the cohort.],
+)
+
+The ranking is interpretable rather than opaque. `api` ranks highest not because of one isolated feature, but because it simultaneously has the highest CSA and DB values, high FE, and non-zero drift risk. `gateway` ranks second because its FE and DD are especially strong. `cache`, by contrast, is lowest because it has a small configuration surface, zero exposure, and no drift signals.
+
+=== Feature-wise Results Analysis
+
+The dataset also allows each analytical feature to be evaluated separately rather than only through the final composite ranking.
+
+#figure(
+  table(
+    columns: (1.5fr, 2.6fr),
+    table.header([Feature], [Observed result on `online-store`]),
+    [Percentiles], [`api` is `p100` on both CSA and DB; `gateway` is `p100` on DD and FE; `cache` is `p0` on OCM.],
+    [Outliers], [Only one strong cohort outlier is flagged: `api` has unusually high DB with robust `z = 4.047`.],
+    [Similarity], [`api`'s nearest neighbor is `web` (`distance = 0.446`), with the largest differences on DB and CSA.],
+    [Rule summary], [`api` is summarized as primarily driven by CSA and DB, with CDR also elevated.],
+    [Biggest movers], [Empty in this experiment because only one persisted run is available.],
+    [Trend alerts], [Empty in this experiment for the same reason: insufficient time-series depth.],
+  ),
+  caption: [Feature-wise observed results for the `online-store` evaluation run.],
+)
+
+Several points are analytically meaningful here.
+
+1. The outlier detector is selective rather than noisy: despite nine services and six metrics, it emits only one strong cohort flag. This is desirable behavior for an operational report, because analysts typically prefer a small number of high-confidence flags over a flood of weak warnings.
+2. The similarity results are plausible: `api`, `web`, and `catalog` are all front-facing application services with non-trivial configuration and dependency surfaces, so their proximity in normalized metric space is interpretable.
+3. The empty mover and alert outputs are themselves correct results. A rigorous report must distinguish between "no event detected" and "feature not implemented." In this case, the algorithms are implemented, but the dataset contains only one run, so the relevant outputs are structurally absent.
+
+The figures above support these observations visually:
+
++ The OCM ranking chart shows that the cohort is not uniform; the score distribution is clearly skewed toward `api` and `gateway`.
++ The normalized heatmap shows *why* the top services differ: `api` is especially strong on CSA and DB, while `gateway` is especially strong on DD, FE, and CDR.
++ The percentile-profile chart makes the same point in rank space rather than raw-value space, which is important because several downstream features (rule summaries and comparative explanations) operate on percentile or normalized interpretations rather than on raw counts alone.
+
+=== Example of a Non-LLM Feature Report
+
+The `api` service illustrates how the deterministic analytics layer can produce a report-like output without an LLM:
+
+#figure(
+  table(
+    columns: (1.6fr, 2.4fr),
+    table.header([Analytical Output], [Observed Result for `api`]),
+    [Composite score], [`0.679` (highest in cohort)],
+    [Percentile summary], [`CSA p100`, `DB p100`, `FE p88`, `OCM p100`],
+    [Outlier flag], [`DB` flagged high with robust `z = 4.047`],
+    [Nearest neighbor], [`web` with distance `0.446`; major differences in `DB` and `CSA`],
+    [Rule summary], [Primary drivers: `CSA`, `DB`; drift risk also highlighted via `CDR p88`.],
+    [Evidence volume], [`25` CSA evidence items in the latest run],
+  ),
+  caption: [Sample deterministic feature report for the `api` service.],
+)
+
+This is the core non-LLM "AI-ish" result of OCM: the system computes a feature vector, contextualizes it against peers, identifies unusually strong dimensions, finds nearby profiles, and then converts the strongest signals into a compact narrative. All of these steps are deterministic and directly traceable to stored evidence.
+
+=== Evidence-backed Explanation Example
+
+For the `api` service, the CSA evidence list contains 25 source-linked items. Representative datapoints include:
+
+#figure(
+  table(
+    columns: (1.1fr, 1.3fr, 1.8fr, 1.7fr),
+    table.header([Component], [Key], [Value], [Interpretation]),
+    [replica], [`spec.replicas`], [`3`], [Replica count contributes to configuration surface and rollout tuning complexity.],
+    [env], [`DB_HOST`], [`db`], [Externalized service wiring increases configurable operational state.],
+    [env], [`PAYMENT_SERVICE_ENDPOINT`], [`http://payment:8080/v1`], [Service-to-service addressability contributes to configuration and dependency evidence.],
+    [resource], [`resources.limits.memory`], [—], [Resource limit entries add tunable deployment parameters.],
+    [port], [`containerPort`], [`8080`], [Exposed container ports add to operational surface.],
+  ),
+  caption: [Representative CSA evidence datapoints for `api`, extracted from the latest run.],
+)
+
+The evidence table shown in the dashboard makes the metric auditable. A reviewer can move from a score, to a dimension, to a specific manifest, key, and value without relying on probabilistic explanation.
 
 Suggested minimal protocol:
 
@@ -693,7 +1053,7 @@ Suggested minimal protocol:
 4. Compare composite top-5 to per-metric top-5 unions to check dominance.
 5. Perform controlled edits (Ingress rule, environment overlays) and verify expected deltas.
 
-TODO: Insert concrete repositories analyzed, run configurations, and summary figures/tables.
+In the single-run `online-store` evaluation above, cohort-comparison features (percentiles, outliers, similarity, rule summaries) are fully populated. Time-series-derived features (`biggestMovers`, `trendAlerts`) remain empty because only one run was present. This is expected behavior rather than a system defect: those features activate after repeated analyses of the same repository over time.
 
 // =====================================================
 // 11. Discussion

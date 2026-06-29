@@ -15,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joho/godotenv"
 	_ "modernc.org/sqlite"
 
+	"ocm/internal/ai"
 	"ocm/internal/api"
 	"ocm/internal/dashboard"
 	"ocm/internal/model"
@@ -26,6 +28,7 @@ import (
 
 func main() {
 	log.SetFlags(0)
+	_ = godotenv.Load()
 
 	var (
 		repoPath   = flag.String("repo", ".", "Path to repo/workspace to analyze")
@@ -35,6 +38,8 @@ func main() {
 		serviceKey = flag.String("service-key", "dir", "Service identity strategy: dir|manifest")
 		cvWindow   = flag.Int("cv-window", 30, "Change Volatility lookback window in days")
 		printJSON  = flag.Bool("print", false, "Print last run results as JSON")
+		aiProvider = flag.String("ai", "off", "AI provider: off|openrouter")
+		aiModel    = flag.String("ai-model", "meta-llama/llama-3.3-70b-instruct", "Hosted model name for AI insights")
 	)
 
 	flag.Parse()
@@ -99,7 +104,37 @@ func main() {
 	}
 
 	addr := net.JoinHostPort(*host, fmt.Sprintf("%d", *port))
-	apiHandler := api.New(api.Dependencies{Store: st, Recompute: recompute})
+	var (
+		aiProviderImpl ai.Provider
+		aiModelName    string
+	)
+	switch strings.ToLower(strings.TrimSpace(*aiProvider)) {
+	case "", "off":
+	case "openrouter":
+		key := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+		if key == "" {
+			log.Fatal("ocm: OPENROUTER_API_KEY is required when --ai=openrouter")
+		}
+		provider, err := ai.NewOpenRouterProvider(ai.OpenRouterConfig{
+			APIKey: key,
+			Model:  *aiModel,
+		})
+		if err != nil {
+			log.Fatal(err)
+		}
+		aiProviderImpl = provider
+		aiModelName = *aiModel
+	default:
+		log.Fatalf("ocm: unsupported --ai value %q", *aiProvider)
+	}
+
+	apiHandler := api.New(api.Dependencies{
+		Store:     st,
+		AI:        aiProviderImpl,
+		AIModel:   aiModelName,
+		Now:       time.Now,
+		Recompute: recompute,
+	})
 	uiHandler := dashboard.New()
 
 	mux := http.NewServeMux()
