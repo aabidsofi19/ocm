@@ -1,6 +1,21 @@
 package api
 
-import "testing"
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"testing"
+	"time"
+
+	"ocm/internal/ai"
+	"ocm/internal/model"
+	"ocm/internal/storage"
+
+	_ "modernc.org/sqlite"
+)
 
 func TestPercentileRank(t *testing.T) {
 	t.Parallel()
@@ -90,4 +105,145 @@ func TestTopMetricDiffs(t *testing.T) {
 	if !seenCSA || !seenDD {
 		t.Fatalf("expected CSA and DD diffs, got %+v", d)
 	}
+}
+
+type fakeAIProvider struct {
+	output ai.ExplainOutput
+}
+
+func (f fakeAIProvider) GenerateExplain(_ context.Context, _ ai.ExplainInput) (ai.ExplainOutput, string, error) {
+	return f.output, "fake-model", nil
+}
+
+func newTestStore(t *testing.T) *storage.Store {
+	t.Helper()
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	st, err := storage.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func seedInsightService(t *testing.T, st *storage.Store) int64 {
+	t.Helper()
+	runAt := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	err := st.SaveRun(context.Background(), storage.SaveRunInput{
+		RunAt: runAt,
+		Services: []model.AnalysisServiceResult{
+			{
+				Name:       "payments",
+				Repository: "/tmp/repo",
+				Metrics: map[model.MetricType]float64{
+					model.MetricCSA: 5,
+					model.MetricDD:  2,
+					model.MetricDB:  3,
+					model.MetricCV:  4,
+					model.MetricFE:  6,
+					model.MetricCDR: 1,
+				},
+				Score: 0.66,
+				Evidence: map[model.MetricType][]model.EvidenceItem{
+					model.MetricFE: {
+						{MetricType: model.MetricFE, Component: "ingress_endpoint", Key: "Ingress/payments", Value: "/api", ManifestName: "payments-ing"},
+					},
+					model.MetricCDR: {
+						{MetricType: model.MetricCDR, Component: "env_override", Key: "deployment.yaml", Value: "found in 2 envs: dev, prod"},
+					},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svcs, err := st.ListServices(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svcs) != 1 {
+		t.Fatalf("services len=%d, want 1", len(svcs))
+	}
+	return svcs[0].ID
+}
+
+func TestInsightsGetWhenDisabled(t *testing.T) {
+	st := newTestStore(t)
+	serviceID := seedInsightService(t, st)
+	h := New(Dependencies{Store: st})
+
+	req := httptest.NewRequest(http.MethodGet, "/services/"+itoa(serviceID)+"/insights?kind=explain", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d, want 200", rr.Code)
+	}
+	var resp explainInsightResponse
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Enabled {
+		t.Fatal("expected insights to be disabled")
+	}
+	if resp.Status != "disabled" {
+		t.Fatalf("status=%q, want disabled", resp.Status)
+	}
+}
+
+func TestGenerateExplainInsight(t *testing.T) {
+	st := newTestStore(t)
+	serviceID := seedInsightService(t, st)
+	now := time.Date(2026, 6, 10, 12, 5, 0, 0, time.UTC)
+	h := New(Dependencies{
+		Store:   st,
+		AI:      fakeAIProvider{output: ai.ExplainOutput{Headline: "High exposure and drift risk", Drivers: []ai.ExplainDriver{{Metric: "FE", Normalized: 0.9, Why: "Ingress exposure is the strongest driver."}}, Evidence: []string{"Ingress endpoint: payments-ing", "deployment.yaml — found in 2 envs: dev, prod"}, Confidence: "medium"}},
+		AIModel: "fake-model",
+		Now:     func() time.Time { return now },
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/services/"+itoa(serviceID)+"/insights:generate?kind=explain", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s, want 201", rr.Code, rr.Body.String())
+	}
+
+	var created explainInsightResponse
+	if err := json.NewDecoder(rr.Body).Decode(&created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	if created.Explanation == nil || created.Explanation.Headline == "" {
+		t.Fatalf("missing explanation in create response: %+v", created)
+	}
+	if created.Cached {
+		t.Fatal("expected first generation not to be marked cached")
+	}
+
+	getReq := httptest.NewRequest(http.MethodGet, "/services/"+itoa(serviceID)+"/insights?kind=explain", nil)
+	getRR := httptest.NewRecorder()
+	h.ServeHTTP(getRR, getReq)
+	if getRR.Code != http.StatusOK {
+		t.Fatalf("get status=%d, want 200", getRR.Code)
+	}
+
+	var cached explainInsightResponse
+	if err := json.NewDecoder(getRR.Body).Decode(&cached); err != nil {
+		t.Fatalf("decode get: %v", err)
+	}
+	if !cached.Cached || cached.Explanation == nil {
+		t.Fatalf("expected cached explanation, got %+v", cached)
+	}
+}
+
+func itoa(v int64) string {
+	return strconv.FormatInt(v, 10)
 }

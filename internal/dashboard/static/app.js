@@ -23,6 +23,7 @@ let state = {
   overview: null,      // from /api/overview
   selectedService: null, // id — null means repo-wide view
   view: 'overview',
+  explainInsights: {}, // serviceId -> latest insight response
 };
 
 /* ─── API helper ─── */
@@ -39,6 +40,14 @@ async function api(path) {
 
 async function recompute() {
   return apiRequest('/recompute', { method: 'POST' });
+}
+
+async function fetchExplainInsight(serviceId) {
+  return api(`/services/${serviceId}/insights?kind=explain`);
+}
+
+async function generateExplainInsight(serviceId) {
+  return apiRequest(`/services/${serviceId}/insights:generate?kind=explain`, { method: 'POST' });
 }
 
 /* ─── Format helpers ─── */
@@ -219,6 +228,7 @@ function selectService(id) {
   if (id !== null) {
     loadServiceDetail(id);
   } else {
+    renderAIExplainCard(null);
     clearServiceCharts();
   }
 }
@@ -324,6 +334,7 @@ function renderRepoOverview(ov) {
 
   const ruleCard = $('#ruleSummaryCard');
   if (ruleCard) ruleCard.style.display = 'none';
+  renderAIExplainCard(null);
 }
 
 function renderBiggestMovers(ov) {
@@ -417,6 +428,7 @@ function renderServiceOverview(ov) {
   if (ruleCard) ruleCard.style.display = '';
 
   renderServiceInsights(svcData);
+  renderAIExplainCard(state.explainInsights[String(state.selectedService)] || null);
 
   // Page title
   $('#pageTitle').textContent = svcName || 'Service Overview';
@@ -627,11 +639,13 @@ function renderServicesTable() {
 async function loadServiceDetail(serviceId) {
   try {
     // Load all metric series + scores in parallel
-    const [scores, ...metricSeries] = await Promise.all([
+    const [scores, explainState, ...metricSeries] = await Promise.all([
       api(`/services/${serviceId}/scores`),
+      fetchExplainInsight(serviceId),
       ...METRICS.map(m => api(`/services/${serviceId}/metrics/${m.key}`)),
     ]);
 
+    state.explainInsights[String(serviceId)] = explainState;
     const metricData = {};
     METRICS.forEach((m, i) => { metricData[m.key] = metricSeries[i]; });
 
@@ -639,8 +653,99 @@ async function loadServiceDetail(serviceId) {
     drawRadarChart(serviceId, metricData);
     drawBarChart(serviceId, metricData);
     drawSparklines(metricData);
+    if (state.selectedService === serviceId) {
+      renderAIExplainCard(explainState);
+    }
   } catch (e) {
     console.error('Service detail load failed:', e);
+    renderAIExplainCard({
+      enabled: false,
+      status: 'error',
+      message: 'Failed to load AI insight state: ' + e.message,
+    });
+  }
+}
+
+function renderAIExplainCard(data) {
+  const card = $('#aiExplainCard');
+  const btn = $('#aiExplainBtn');
+  const status = $('#aiExplainStatus');
+  const meta = $('#aiExplainMeta');
+  const content = $('#aiExplainContent');
+  const headline = $('#aiExplainHeadline');
+  const drivers = $('#aiExplainDrivers');
+  const evidence = $('#aiExplainEvidence');
+  if (!card || !btn || !status || !meta || !content || !headline || !drivers || !evidence) return;
+
+  if (isRepoView() || state.selectedService === null) {
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = '';
+  btn.disabled = false;
+  btn.textContent = 'Explain This Score';
+  meta.style.display = 'none';
+  content.style.display = 'none';
+  drivers.innerHTML = '';
+  evidence.innerHTML = '';
+  headline.textContent = '';
+
+  if (!data) {
+    status.textContent = 'Loading AI insight state...';
+    return;
+  }
+
+  if (!data.enabled) {
+    status.textContent = data.message || 'AI insight generation is disabled.';
+    btn.disabled = true;
+    return;
+  }
+
+  if (data.status !== 'ready' || !data.explanation) {
+    status.textContent = data.message || 'No cached AI explanation yet.';
+    return;
+  }
+
+  status.textContent = 'Cached explanation available.';
+  const metaParts = [];
+  if (data.model) metaParts.push(`Model: ${data.model}`);
+  if (data.createdAt) metaParts.push(`Generated: ${new Date(data.createdAt).toLocaleString()}`);
+  if (metaParts.length > 0) {
+    meta.style.display = '';
+    meta.textContent = metaParts.join(' · ');
+  }
+
+  content.style.display = '';
+  headline.textContent = data.explanation.headline || '';
+  const conf = data.explanation.confidence ? ` (${data.explanation.confidence} confidence)` : '';
+  const ds = Array.isArray(data.explanation.drivers) ? data.explanation.drivers : [];
+  drivers.innerHTML = ds.map(d =>
+    `<li><strong>${escapeHTML(d.metric)}</strong> (${fmtShort(d.normalized)}) — ${escapeHTML(d.why || '')}${conf && d === ds[0] ? escapeHTML(conf) : ''}</li>`
+  ).join('');
+  const evs = Array.isArray(data.explanation.evidence) ? data.explanation.evidence : [];
+  evidence.innerHTML = evs.map(item => `<li>${escapeHTML(item)}</li>`).join('');
+}
+
+async function handleExplainGenerate() {
+  const serviceId = state.selectedService;
+  if (serviceId === null) return;
+
+  const btn = $('#aiExplainBtn');
+  const status = $('#aiExplainStatus');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Generating...';
+  status.textContent = 'Generating AI explanation...';
+
+  try {
+    const resp = await generateExplainInsight(serviceId);
+    state.explainInsights[String(serviceId)] = resp;
+    renderAIExplainCard(resp);
+  } catch (e) {
+    status.textContent = 'AI explanation error: ' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
   }
 }
 
@@ -1087,6 +1192,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Refresh (recompute + reload)
   $('#refreshBtn').addEventListener('click', recomputeAndReload);
+  $('#aiExplainBtn')?.addEventListener('click', handleExplainGenerate);
 
   // Modal
   $('#closeModalBtn').addEventListener('click', closeModal);

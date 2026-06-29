@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -149,5 +150,74 @@ func TestSaveRun_EmptySourcePath(t *testing.T) {
 	}
 	if evs[0].Value != "svc -> other" {
 		t.Errorf("evidence value = %q, want %q", evs[0].Value, "svc -> other")
+	}
+}
+
+func TestAIInsightCache(t *testing.T) {
+	store := setupTestDB(t)
+	ctx := context.Background()
+	runAt := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+
+	services := []model.AnalysisServiceResult{
+		{
+			Name:       "svc",
+			Repository: "/tmp/repo",
+			Metrics: map[model.MetricType]float64{
+				model.MetricFE:  3,
+				model.MetricCDR: 1,
+			},
+			Score: 0.5,
+		},
+	}
+	if err := store.SaveRun(ctx, SaveRunInput{RunAt: runAt, Services: services}); err != nil {
+		t.Fatalf("SaveRun: %v", err)
+	}
+
+	svcs, err := store.ListServices(ctx)
+	if err != nil {
+		t.Fatalf("ListServices: %v", err)
+	}
+	if len(svcs) != 1 {
+		t.Fatalf("services len=%d, want 1", len(svcs))
+	}
+
+	payload, err := json.Marshal(map[string]any{"headline": "High exposure", "drivers": []any{}, "confidence": "medium"})
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	rec := AIInsightRecord{
+		ServiceID:     svcs[0].ID,
+		RunTimestamp:  runAt,
+		Kind:          "explain",
+		Model:         "meta-llama/llama-3.3-70b-instruct",
+		PromptVersion: "explain-v1",
+		InputHash:     "abc123",
+		OutputJSON:    string(payload),
+		CreatedAt:     runAt.Add(2 * time.Minute),
+	}
+	if err := store.SaveAIInsight(ctx, rec); err != nil {
+		t.Fatalf("SaveAIInsight: %v", err)
+	}
+	if err := store.SaveAIInsight(ctx, rec); err != nil {
+		t.Fatalf("SaveAIInsight duplicate: %v", err)
+	}
+
+	got, err := store.GetAIInsight(ctx, svcs[0].ID, runAt, "explain")
+	if err != nil {
+		t.Fatalf("GetAIInsight: %v", err)
+	}
+	if got == nil {
+		t.Fatal("GetAIInsight returned nil record")
+	}
+	if got.InputHash != rec.InputHash {
+		t.Fatalf("input hash=%q, want %q", got.InputHash, rec.InputHash)
+	}
+
+	exact, err := store.GetAIInsightByFingerprint(ctx, svcs[0].ID, runAt, "explain", rec.Model, rec.PromptVersion, rec.InputHash)
+	if err != nil {
+		t.Fatalf("GetAIInsightByFingerprint: %v", err)
+	}
+	if exact == nil {
+		t.Fatal("GetAIInsightByFingerprint returned nil")
 	}
 }

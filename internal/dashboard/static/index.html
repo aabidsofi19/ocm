@@ -128,7 +128,29 @@
           </div>
         </div>
 
-        <!-- Deterministic insights: service outliers + similar services -->
+        <!-- AI + deterministic service insights -->
+        <div class="card card--wide" id="aiExplainCard" style="display:none">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">AI Explanation</h3>
+              <p class="card-sub">On-demand cached explanation of the current score using redacted metric evidence</p>
+            </div>
+            <button class="btn btn-secondary" id="aiExplainBtn" type="button">Explain This Score</button>
+          </div>
+          <div class="card-body">
+            <div class="muted" id="aiExplainStatus">Select a service to load AI insight state.</div>
+            <div class="muted" id="aiExplainMeta" style="margin-top:8px;display:none"></div>
+            <div id="aiExplainContent" style="display:none;margin-top:12px">
+              <div style="font-weight:600;color:var(--text-primary);margin-bottom:8px" id="aiExplainHeadline"></div>
+              <ul class="rule-list" id="aiExplainDrivers"></ul>
+              <div style="margin-top:12px">
+                <div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px">Evidence</div>
+                <ul class="rule-list" id="aiExplainEvidence"></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="card card--wide" id="ruleSummaryCard" style="display:none">
           <div class="card-header">
             <h3 class="card-title">Deterministic Summary</h3>
