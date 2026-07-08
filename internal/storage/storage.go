@@ -483,6 +483,20 @@ func (s *Store) GetAIInsight(ctx context.Context, serviceID int64, runAt time.Ti
 	return scanAIInsight(row)
 }
 
+// GetAIInsightForModel returns the most recent cached insight produced by a
+// specific model, so a feature pointed at a new model does not display another
+// model's output.
+func (s *Store) GetAIInsightForModel(ctx context.Context, serviceID int64, runAt time.Time, kind, modelName string) (*AIInsightRecord, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT service_id, run_timestamp, kind, model, prompt_version, input_hash, output_json, created_at
+		 FROM ai_insights
+		 WHERE service_id=? AND run_timestamp=? AND kind=? AND model=?
+		 ORDER BY created_at DESC
+		 LIMIT 1`,
+		serviceID, runAt.UTC().Format(time.RFC3339Nano), kind, modelName)
+	return scanAIInsight(row)
+}
+
 func (s *Store) GetAIInsightByFingerprint(ctx context.Context, serviceID int64, runAt time.Time, kind, modelName, promptVersion, inputHash string) (*AIInsightRecord, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT service_id, run_timestamp, kind, model, prompt_version, input_hash, output_json, created_at
