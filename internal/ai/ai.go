@@ -14,12 +14,21 @@ import (
 	"ocm/internal/model"
 )
 
-const PromptVersionExplain = "explain-v1"
+const (
+	PromptVersionExplain   = "explain-v2"
+	PromptVersionRecommend = "recommend-v2"
+)
 
 var ErrDisabled = errors.New("ai provider disabled")
 
+// ErrNoAPIKey signals that the provider is configured but has no credentials.
+// The key is sourced from the environment only, so this is not fixable from the
+// settings UI.
+var ErrNoAPIKey = errors.New("ai provider api key is not configured")
+
 type Provider interface {
 	GenerateExplain(ctx context.Context, input ExplainInput) (ExplainOutput, string, error)
+	GenerateRecommend(ctx context.Context, input ExplainInput) (RecommendOutput, string, error)
 }
 
 type ExplainInput struct {
@@ -37,7 +46,12 @@ type ExplainService struct {
 type ExplainMetrics struct {
 	Raw        map[string]float64 `json:"raw"`
 	Normalized map[string]float64 `json:"normalized"`
-	Score      float64            `json:"score"`
+	// Contributions is the weighted contribution of each metric to the
+	// composite score (DefaultWeights[m] * normalized[m]).
+	Contributions map[string]float64 `json:"contributions,omitempty"`
+	// Percentiles is each metric's cohort percentile rank (0..100).
+	Percentiles map[string]int `json:"percentiles,omitempty"`
+	Score       float64        `json:"score"`
 }
 
 type Evidence struct {
@@ -47,18 +61,87 @@ type Evidence struct {
 
 type ExplainOutput struct {
 	Headline   string          `json:"headline"`
+	Summary    string          `json:"summary,omitempty"`
 	Drivers    []ExplainDriver `json:"drivers"`
-	Evidence   []string        `json:"evidence,omitempty"`
+	Evidence   stringList      `json:"evidence,omitempty"`
 	Confidence string          `json:"confidence"`
+}
+
+// stringList decodes from either a JSON array of strings or a single JSON
+// string (or scalar), tolerating models that emit a bare value where the
+// contract asks for a list. It marshals back as a normal JSON array.
+type stringList []string
+
+func (s *stringList) UnmarshalJSON(b []byte) error {
+	trimmed := strings.TrimSpace(string(b))
+	if trimmed == "" || trimmed == "null" {
+		*s = nil
+		return nil
+	}
+	switch trimmed[0] {
+	case '[':
+		var arr []string
+		if err := json.Unmarshal(b, &arr); err == nil {
+			*s = arr
+			return nil
+		}
+		// Fallback: array of non-string values — stringify each element.
+		var raw []any
+		if err := json.Unmarshal(b, &raw); err != nil {
+			return err
+		}
+		out := make([]string, 0, len(raw))
+		for _, v := range raw {
+			out = append(out, strings.TrimSpace(fmt.Sprint(v)))
+		}
+		*s = out
+		return nil
+	case '"':
+		var one string
+		if err := json.Unmarshal(b, &one); err != nil {
+			return err
+		}
+		*s = []string{one}
+		return nil
+	default:
+		// Scalar (number/bool/object): coerce to a single string element.
+		*s = []string{trimmed}
+		return nil
+	}
 }
 
 type ExplainDriver struct {
 	Metric     string  `json:"metric"`
 	Normalized float64 `json:"normalized"`
-	Why        string  `json:"why"`
+	// Contribution is the metric's share of the composite score (0..1),
+	// set authoritatively by the server rather than the model.
+	Contribution float64 `json:"contribution,omitempty"`
+	// Percentile is the metric's cohort percentile (0..100), server-set.
+	Percentile *int   `json:"percentile,omitempty"`
+	Why        string `json:"why"`
 }
 
-func BuildExplainInput(serviceID int64, serviceName string, runAt time.Time, score float64, raw map[model.MetricType]float64, normalized map[model.MetricType]float64, evidence map[model.MetricType][]model.EvidenceItem) ExplainInput {
+// RecommendOutput is the strict contract for the "recommend" insight kind:
+// prioritized, evidence-grounded remediation actions for reducing a service's
+// operational complexity.
+type RecommendOutput struct {
+	Headline        string           `json:"headline"`
+	Recommendations []Recommendation `json:"recommendations"`
+	Confidence      string           `json:"confidence"`
+}
+
+type Recommendation struct {
+	Title          string     `json:"title"`
+	Metric         string     `json:"metric"`
+	Priority       string     `json:"priority"`
+	Effort         string     `json:"effort,omitempty"`
+	Rationale      string     `json:"rationale"`
+	Steps          stringList `json:"steps,omitempty"`
+	ExpectedImpact stringList `json:"expectedImpact,omitempty"`
+	Evidence       stringList `json:"evidence,omitempty"`
+}
+
+func BuildExplainInput(serviceID int64, serviceName string, runAt time.Time, score float64, raw map[model.MetricType]float64, normalized map[model.MetricType]float64, percentiles map[model.MetricType]int, evidence map[model.MetricType][]model.EvidenceItem) ExplainInput {
 	in := ExplainInput{
 		Service: ExplainService{
 			ID:   serviceID,
@@ -66,22 +149,58 @@ func BuildExplainInput(serviceID int64, serviceName string, runAt time.Time, sco
 		},
 		RunAt: runAt.UTC(),
 		Metrics: ExplainMetrics{
-			Raw:        map[string]float64{},
-			Normalized: map[string]float64{},
-			Score:      clamp01(score),
+			Raw:           map[string]float64{},
+			Normalized:    map[string]float64{},
+			Contributions: map[string]float64{},
+			Percentiles:   map[string]int{},
+			Score:         clamp01(score),
 		},
 		Evidence: map[string][]Evidence{},
 	}
 
 	for _, mt := range model.AllMetrics {
-		in.Metrics.Raw[string(mt)] = raw[mt]
-		in.Metrics.Normalized[string(mt)] = clamp01(normalized[mt])
+		key := string(mt)
+		n := clamp01(normalized[mt])
+		in.Metrics.Raw[key] = raw[mt]
+		in.Metrics.Normalized[key] = n
+		in.Metrics.Contributions[key] = model.DefaultWeights[mt] * n
+		if percentiles != nil {
+			if p, ok := percentiles[mt]; ok {
+				in.Metrics.Percentiles[key] = p
+			}
+		}
 		if items := summarizeEvidence(mt, evidence[mt]); len(items) > 0 {
-			in.Evidence[string(mt)] = items
+			in.Evidence[key] = items
 		}
 	}
 
 	return in
+}
+
+// EnrichExplainOutput overwrites each driver's quantitative fields with
+// authoritative server-computed values (normalized, share of score, cohort
+// percentile) so the displayed numbers never depend on the model, and orders
+// drivers by descending contribution.
+func EnrichExplainOutput(out ExplainOutput, in ExplainInput) ExplainOutput {
+	score := in.Metrics.Score
+	for i := range out.Drivers {
+		m := strings.ToUpper(strings.TrimSpace(out.Drivers[i].Metric))
+		out.Drivers[i].Metric = m
+		if v, ok := in.Metrics.Normalized[m]; ok {
+			out.Drivers[i].Normalized = clamp01(v)
+		}
+		if c, ok := in.Metrics.Contributions[m]; ok && score > 0 {
+			out.Drivers[i].Contribution = clamp01(c / score)
+		}
+		if p, ok := in.Metrics.Percentiles[m]; ok {
+			pp := p
+			out.Drivers[i].Percentile = &pp
+		}
+	}
+	sort.SliceStable(out.Drivers, func(i, j int) bool {
+		return out.Drivers[i].Contribution > out.Drivers[j].Contribution
+	})
+	return out
 }
 
 func InputHash(in ExplainInput) (string, error) {
@@ -102,6 +221,11 @@ func ValidateExplainOutput(out ExplainOutput) (ExplainOutput, error) {
 		out.Headline = out.Headline[:140]
 	}
 
+	out.Summary = strings.TrimSpace(out.Summary)
+	if len(out.Summary) > 320 {
+		out.Summary = out.Summary[:320]
+	}
+
 	if len(out.Drivers) == 0 {
 		return ExplainOutput{}, fmt.Errorf("at least one driver is required")
 	}
@@ -114,12 +238,23 @@ func ValidateExplainOutput(out ExplainOutput) (ExplainOutput, error) {
 			return ExplainOutput{}, fmt.Errorf("invalid driver metric %q", out.Drivers[i].Metric)
 		}
 		out.Drivers[i].Normalized = clamp01(out.Drivers[i].Normalized)
+		out.Drivers[i].Contribution = clamp01(out.Drivers[i].Contribution)
+		if out.Drivers[i].Percentile != nil {
+			p := *out.Drivers[i].Percentile
+			if p < 0 {
+				p = 0
+			}
+			if p > 100 {
+				p = 100
+			}
+			out.Drivers[i].Percentile = &p
+		}
 		out.Drivers[i].Why = strings.TrimSpace(out.Drivers[i].Why)
 		if out.Drivers[i].Why == "" {
 			return ExplainOutput{}, fmt.Errorf("driver rationale is required")
 		}
-		if len(out.Drivers[i].Why) > 220 {
-			out.Drivers[i].Why = out.Drivers[i].Why[:220]
+		if len(out.Drivers[i].Why) > 240 {
+			out.Drivers[i].Why = out.Drivers[i].Why[:240]
 		}
 	}
 
@@ -136,6 +271,107 @@ func ValidateExplainOutput(out ExplainOutput) (ExplainOutput, error) {
 	}
 
 	return out, nil
+}
+
+func ValidateRecommendOutput(out RecommendOutput) (RecommendOutput, error) {
+	out.Headline = strings.TrimSpace(out.Headline)
+	if out.Headline == "" {
+		return RecommendOutput{}, fmt.Errorf("headline is required")
+	}
+	if len(out.Headline) > 140 {
+		out.Headline = out.Headline[:140]
+	}
+
+	if len(out.Recommendations) == 0 {
+		return RecommendOutput{}, fmt.Errorf("at least one recommendation is required")
+	}
+	if len(out.Recommendations) > 5 {
+		out.Recommendations = out.Recommendations[:5]
+	}
+	for i := range out.Recommendations {
+		r := &out.Recommendations[i]
+
+		r.Title = strings.TrimSpace(r.Title)
+		if r.Title == "" {
+			return RecommendOutput{}, fmt.Errorf("recommendation title is required")
+		}
+		if len(r.Title) > 120 {
+			r.Title = r.Title[:120]
+		}
+
+		r.Metric = strings.ToUpper(strings.TrimSpace(r.Metric))
+		if !isAllowedMetric(r.Metric) {
+			return RecommendOutput{}, fmt.Errorf("invalid recommendation metric %q", r.Metric)
+		}
+
+		r.Priority = strings.ToLower(strings.TrimSpace(r.Priority))
+		switch r.Priority {
+		case "low", "medium", "high":
+		default:
+			return RecommendOutput{}, fmt.Errorf("invalid recommendation priority %q", r.Priority)
+		}
+
+		// Effort is optional; clear it rather than failing if out of range.
+		r.Effort = strings.ToLower(strings.TrimSpace(r.Effort))
+		switch r.Effort {
+		case "low", "medium", "high", "":
+		default:
+			r.Effort = ""
+		}
+
+		r.Rationale = strings.TrimSpace(r.Rationale)
+		if r.Rationale == "" {
+			return RecommendOutput{}, fmt.Errorf("recommendation rationale is required")
+		}
+		if len(r.Rationale) > 300 {
+			r.Rationale = r.Rationale[:300]
+		}
+
+		for j := range r.Steps {
+			r.Steps[j] = strings.TrimSpace(r.Steps[j])
+		}
+		r.Steps = compactStrings(r.Steps, 5)
+
+		r.ExpectedImpact = normalizeMetricList(r.ExpectedImpact)
+
+		for j := range r.Evidence {
+			r.Evidence[j] = strings.TrimSpace(r.Evidence[j])
+		}
+		r.Evidence = compactStrings(r.Evidence, 4)
+	}
+
+	out.Confidence = strings.ToLower(strings.TrimSpace(out.Confidence))
+	switch out.Confidence {
+	case "low", "medium", "high":
+	default:
+		return RecommendOutput{}, fmt.Errorf("invalid confidence %q", out.Confidence)
+	}
+
+	return out, nil
+}
+
+// normalizeMetricList upper-cases, allowlists, and de-duplicates a list of
+// metric codes, capping it to a small number of entries.
+func normalizeMetricList(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		// Tolerate comma/space-joined entries like "FE, OCM".
+		for _, tok := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '/' || r == '|'
+		}) {
+			m := strings.ToUpper(strings.TrimSpace(tok))
+			if m == "" || !isAllowedMetric(m) || seen[m] {
+				continue
+			}
+			seen[m] = true
+			out = append(out, m)
+			if len(out) >= 6 {
+				return out
+			}
+		}
+	}
+	return out
 }
 
 func summarizeEvidence(metric model.MetricType, items []model.EvidenceItem) []Evidence {
