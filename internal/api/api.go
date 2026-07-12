@@ -15,19 +15,117 @@ import (
 
 	"ocm/internal/ai"
 	"ocm/internal/model"
+	"ocm/internal/settings"
 	"ocm/internal/storage"
 )
 
+// featureInfo describes one AI-backed feature and the model currently serving
+// it, so the settings UI can render selectors without hardcoding the list.
+type featureInfo struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Model    string `json:"model"`
+	Override bool   `json:"override"`
+}
+
+// settingsPayload wraps the settings document with read-only context the UI
+// needs: whether credentials exist, and what each feature resolves to.
+func settingsPayload(dep Dependencies, cfg settings.Settings) map[string]any {
+	features := make([]featureInfo, 0, len(settings.Features))
+	for _, f := range settings.Features {
+		_, override := cfg.AI.FeatureModels[f]
+		features = append(features, featureInfo{
+			Key:      f,
+			Label:    settings.FeatureLabels[f],
+			Model:    cfg.AI.ModelFor(f),
+			Override: override,
+		})
+	}
+	keyPresent := false
+	if dep.AIKeyPresent != nil {
+		keyPresent = dep.AIKeyPresent()
+	}
+	return map[string]any{
+		"settings": cfg,
+		"meta": map[string]any{
+			"apiKeyPresent": keyPresent,
+			"apiKeySource":  "OPENROUTER_API_KEY environment variable",
+			"features":      features,
+			"providers":     []string{settings.ProviderOff, settings.ProviderOpenRouter},
+			"defaults":      settings.Defaults(),
+		},
+	}
+}
+
 type Dependencies struct {
 	Store *storage.Store
-	AI    ai.Provider
+	// AI is a fixed provider used when Settings is nil. Settings takes
+	// precedence: with a settings store configured, providers are built per
+	// request so model changes apply without a restart.
+	AI ai.Provider
 	// AIModel identifies the configured model name used for cache keys and UI metadata.
 	AIModel string
+	// Settings, when provided, is the source of truth for AI, analysis, and
+	// detection configuration.
+	Settings *settings.Store
+	// AIFactory builds a provider for a resolved model. Required for AI to be
+	// usable when Settings is set. It returns ai.ErrNoAPIKey when credentials
+	// are absent.
+	AIFactory func(cfg settings.AI, model string) (ai.Provider, error)
+	// AIKeyPresent reports whether provider credentials are available. The key
+	// itself is never exposed through the API.
+	AIKeyPresent func() bool
+	// ListModels returns the provider's model catalog for the settings UI.
+	ListModels func(ctx context.Context, cfg settings.AI) ([]ai.ModelInfo, error)
 	// Now is used for deterministic timestamps in generated insight records.
 	Now func() time.Time
 	// Recompute, when provided, runs a fresh analysis and persists it.
 	// The dashboard uses this for an on-demand "refresh results" action.
 	Recompute func(ctx context.Context) (model.AnalysisResult, error)
+}
+
+// resolvedAI is the provider and model that should serve one insight request.
+type resolvedAI struct {
+	Provider ai.Provider
+	Model    string
+	// Reason explains why Provider is nil, for display in the UI.
+	Reason string
+}
+
+// resolveAI picks the provider and model for a feature. With a settings store
+// it honours the per-feature model override and builds a provider on the spot;
+// without one it falls back to the fixed provider wired into Dependencies.
+func resolveAI(ctx context.Context, dep Dependencies, feature string) (resolvedAI, error) {
+	if dep.Settings == nil {
+		if dep.AI == nil {
+			return resolvedAI{Reason: "AI insight generation is disabled. Start OCM with --ai=openrouter to enable it."}, nil
+		}
+		modelName := strings.TrimSpace(dep.AIModel)
+		if modelName == "" {
+			modelName = "openrouter"
+		}
+		return resolvedAI{Provider: dep.AI, Model: modelName}, nil
+	}
+
+	cfg, err := dep.Settings.Get(ctx)
+	if err != nil {
+		return resolvedAI{}, err
+	}
+	if !cfg.AI.Enabled() {
+		return resolvedAI{Reason: "AI insight generation is turned off. Enable it in Settings → AI."}, nil
+	}
+	modelName := cfg.AI.ModelFor(feature)
+	if dep.AIFactory == nil {
+		return resolvedAI{Reason: "AI is enabled in settings but no provider factory is configured."}, nil
+	}
+	provider, err := dep.AIFactory(cfg.AI, modelName)
+	if err != nil {
+		if errors.Is(err, ai.ErrNoAPIKey) {
+			return resolvedAI{Model: modelName, Reason: "OPENROUTER_API_KEY is not set. Add it to the environment and restart OCM."}, nil
+		}
+		return resolvedAI{}, err
+	}
+	return resolvedAI{Provider: provider, Model: modelName}, nil
 }
 
 type trendAlert struct {
@@ -46,18 +144,19 @@ type ruleSummary struct {
 	Bullets  []string `json:"bullets"`
 }
 
-type explainInsightResponse struct {
-	ServiceID     int64             `json:"serviceId"`
-	Kind          string            `json:"kind"`
-	Enabled       bool              `json:"enabled"`
-	Cached        bool              `json:"cached"`
-	Status        string            `json:"status"`
-	Message       string            `json:"message,omitempty"`
-	Model         string            `json:"model,omitempty"`
-	PromptVersion string            `json:"promptVersion,omitempty"`
-	RunAt         *time.Time        `json:"runAt,omitempty"`
-	CreatedAt     *time.Time        `json:"createdAt,omitempty"`
-	Explanation   *ai.ExplainOutput `json:"explanation,omitempty"`
+type insightResponse struct {
+	ServiceID       int64               `json:"serviceId"`
+	Kind            string              `json:"kind"`
+	Enabled         bool                `json:"enabled"`
+	Cached          bool                `json:"cached"`
+	Status          string              `json:"status"`
+	Message         string              `json:"message,omitempty"`
+	Model           string              `json:"model,omitempty"`
+	PromptVersion   string              `json:"promptVersion,omitempty"`
+	RunAt           *time.Time          `json:"runAt,omitempty"`
+	CreatedAt       *time.Time          `json:"createdAt,omitempty"`
+	Explanation     *ai.ExplainOutput   `json:"explanation,omitempty"`
+	Recommendations *ai.RecommendOutput `json:"recommendations,omitempty"`
 }
 
 func New(dep Dependencies) http.Handler {
@@ -89,6 +188,73 @@ func New(dep Dependencies) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("GET /settings", func(w http.ResponseWriter, r *http.Request) {
+		if dep.Settings == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "settings are not enabled"})
+			return
+		}
+		cfg, err := dep.Settings.Get(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, settingsPayload(dep, cfg))
+	})
+
+	mux.HandleFunc("PUT /settings", func(w http.ResponseWriter, r *http.Request) {
+		if dep.Settings == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "settings are not enabled"})
+			return
+		}
+		// Start from the stored document so a partial body only changes what it
+		// names, and unknown fields are rejected rather than silently dropped.
+		cfg, err := dep.Settings.Get(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid settings body: " + err.Error()})
+			return
+		}
+		saved, err := dep.Settings.Save(r.Context(), cfg)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, settingsPayload(dep, saved))
+	})
+
+	mux.HandleFunc("GET /settings/defaults", func(w http.ResponseWriter, r *http.Request) {
+		_ = r
+		writeJSON(w, http.StatusOK, settings.Defaults())
+	})
+
+	mux.HandleFunc("GET /settings/models", func(w http.ResponseWriter, r *http.Request) {
+		if dep.Settings == nil || dep.ListModels == nil {
+			writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "model catalog is not available"})
+			return
+		}
+		cfg, err := dep.Settings.Get(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		models, err := dep.ListModels(r.Context(), cfg.AI)
+		if err != nil {
+			// A catalog fetch failure must not block the settings page; the UI
+			// falls back to free-text model entry.
+			writeJSON(w, http.StatusOK, map[string]any{
+				"models":  []ai.ModelInfo{},
+				"warning": err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"models": models})
+	})
+
 	mux.HandleFunc("GET /services", func(w http.ResponseWriter, r *http.Request) {
 		svcs, err := dep.Store.ListServices(r.Context())
 		if err != nil {
@@ -103,6 +269,16 @@ func New(dep Dependencies) http.Handler {
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
+		}
+
+		detection := settings.Defaults().Detection
+		if dep.Settings != nil {
+			cfg, err := dep.Settings.Get(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+			detection = cfg.Detection
 		}
 
 		// Per-metric aggregates.
@@ -263,7 +439,7 @@ func New(dep Dependencies) http.Handler {
 				if math.IsNaN(z) || math.IsInf(z, 0) {
 					continue
 				}
-				if math.Abs(z) < 3.5 {
+				if math.Abs(z) < detection.OutlierZ {
 					continue
 				}
 				dir := "high"
@@ -398,18 +574,18 @@ func New(dep Dependencies) http.Handler {
 			movers = append(movers, mover{ServiceID: s.ID, Name: s.Name, DeltaOCM: delta, PrevOCM: prev, NextOCM: next})
 		}
 		sort.Slice(movers, func(i, j int) bool { return math.Abs(movers[i].DeltaOCM) > math.Abs(movers[j].DeltaOCM) })
-		const moverLimit = 8
-		if len(movers) > moverLimit {
-			movers = movers[:moverLimit]
+		if len(movers) > detection.MoversLimit {
+			movers = movers[:detection.MoversLimit]
 		}
 
 		// Trend anomalies: per-service OCM alerting vs its own history.
 		// Rolling baseline over the last K points excluding the latest.
-		// Use robust z-score (median+MAD, with fallback) and require at least minPoints.
-		const (
-			baselineK  = 8
-			minPoints  = 6 // total points incl latest
-			zThreshold = 3.0
+		// Use robust z-score (median+MAD, with fallback) and require at least
+		// TrendMinPoints total points including the latest.
+		var (
+			baselineK  = detection.TrendBaselineK
+			minPoints  = detection.TrendMinPoints
+			zThreshold = detection.TrendZ
 		)
 		var alerts []trendAlert
 		for _, s := range svcs {
@@ -454,8 +630,8 @@ func New(dep Dependencies) http.Handler {
 			})
 		}
 		sort.Slice(alerts, func(i, j int) bool { return math.Abs(alerts[i].Z) > math.Abs(alerts[j].Z) })
-		if len(alerts) > 10 {
-			alerts = alerts[:10]
+		if len(alerts) > detection.AlertsLimit {
+			alerts = alerts[:detection.AlertsLimit]
 		}
 
 		// Rule-based summary: deterministic narrative for each service.
@@ -618,7 +794,7 @@ func New(dep Dependencies) http.Handler {
 				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 				return
 			}
-			resp, err := getExplainInsight(r.Context(), dep, id, r.URL.Query().Get("kind"))
+			resp, err := getInsight(r.Context(), dep, id, r.URL.Query().Get("kind"))
 			if err != nil {
 				writeInsightError(w, err)
 				return
@@ -630,7 +806,7 @@ func New(dep Dependencies) http.Handler {
 				writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 				return
 			}
-			resp, status, err := generateExplainInsight(r.Context(), dep, id, r.URL.Query().Get("kind"))
+			resp, status, err := generateInsight(r.Context(), dep, id, r.URL.Query().Get("kind"))
 			if err != nil {
 				writeInsightErrorWithStatus(w, status, err)
 				return
@@ -646,33 +822,38 @@ func New(dep Dependencies) http.Handler {
 	return mux
 }
 
-func getExplainInsight(ctx context.Context, dep Dependencies, serviceID int64, kind string) (explainInsightResponse, error) {
+func getInsight(ctx context.Context, dep Dependencies, serviceID int64, kind string) (insightResponse, error) {
 	kind, err := normalizeInsightKind(kind)
 	if err != nil {
-		return explainInsightResponse{}, err
+		return insightResponse{}, err
 	}
 	if _, err := dep.Store.GetService(ctx, serviceID); err != nil {
-		return explainInsightResponse{}, err
+		return insightResponse{}, err
 	}
 
-	resp := explainInsightResponse{
+	res, err := resolveAI(ctx, dep, kind)
+	if err != nil {
+		return insightResponse{}, err
+	}
+
+	resp := insightResponse{
 		ServiceID: serviceID,
 		Kind:      kind,
-		Enabled:   dep.AI != nil,
+		Enabled:   res.Provider != nil,
 		Status:    "empty",
 	}
 
 	score, ok, err := dep.Store.GetLatestScore(ctx, serviceID)
 	if err != nil {
-		return explainInsightResponse{}, err
+		return insightResponse{}, err
 	}
 	if ok {
 		runAt := score.Timestamp
 		resp.RunAt = &runAt
 	}
-	if dep.AI == nil {
+	if res.Provider == nil {
 		resp.Status = "disabled"
-		resp.Message = "AI insight generation is disabled. Start OCM with --ai=openrouter to enable it."
+		resp.Message = res.Reason
 		return resp, nil
 	}
 	if !ok {
@@ -680,107 +861,115 @@ func getExplainInsight(ctx context.Context, dep Dependencies, serviceID int64, k
 		return resp, nil
 	}
 
-	rec, err := dep.Store.GetAIInsight(ctx, serviceID, score.Timestamp, kind)
+	// Look up the cache for the model this feature is currently pointed at, so
+	// switching a feature's model surfaces that model's insight rather than
+	// whichever one happened to run last.
+	rec, err := dep.Store.GetAIInsightForModel(ctx, serviceID, score.Timestamp, kind, res.Model)
 	if err != nil {
-		return explainInsightResponse{}, err
+		return insightResponse{}, err
 	}
 	if rec == nil {
-		resp.Message = "No cached AI explanation yet."
-		resp.Model = dep.AIModel
-		resp.PromptVersion = ai.PromptVersionExplain
+		resp.Message = "No cached AI insight yet for " + res.Model + "."
+		resp.Model = res.Model
+		resp.PromptVersion = promptVersionForKind(kind)
 		return resp, nil
 	}
-	return explainResponseFromRecord(rec)
+	return responseFromRecord(rec)
 }
 
-func generateExplainInsight(ctx context.Context, dep Dependencies, serviceID int64, kind string) (explainInsightResponse, int, error) {
+func generateInsight(ctx context.Context, dep Dependencies, serviceID int64, kind string) (insightResponse, int, error) {
 	kind, err := normalizeInsightKind(kind)
 	if err != nil {
-		return explainInsightResponse{}, http.StatusBadRequest, err
+		return insightResponse{}, http.StatusBadRequest, err
 	}
-	if dep.AI == nil {
-		return explainInsightResponse{}, http.StatusNotImplemented, ai.ErrDisabled
-	}
-
-	input, modelName, err := buildExplainRequest(ctx, dep, serviceID)
+	res, err := resolveAI(ctx, dep, kind)
 	if err != nil {
-		return explainInsightResponse{}, insightHTTPStatus(err), err
+		return insightResponse{}, http.StatusInternalServerError, err
+	}
+	if res.Provider == nil {
+		if res.Reason != "" {
+			return insightResponse{}, http.StatusNotImplemented, fmt.Errorf("%s", res.Reason)
+		}
+		return insightResponse{}, http.StatusNotImplemented, ai.ErrDisabled
+	}
+	modelName := res.Model
+
+	input, err := buildInsightInput(ctx, dep, serviceID)
+	if err != nil {
+		return insightResponse{}, insightHTTPStatus(err), err
 	}
 	inputHash, err := ai.InputHash(input)
 	if err != nil {
-		return explainInsightResponse{}, http.StatusInternalServerError, err
+		return insightResponse{}, http.StatusInternalServerError, err
 	}
 
-	exact, err := dep.Store.GetAIInsightByFingerprint(ctx, serviceID, input.RunAt, kind, modelName, ai.PromptVersionExplain, inputHash)
+	exact, err := dep.Store.GetAIInsightByFingerprint(ctx, serviceID, input.RunAt, kind, modelName, promptVersionForKind(kind), inputHash)
 	if err != nil {
-		return explainInsightResponse{}, http.StatusInternalServerError, err
+		return insightResponse{}, http.StatusInternalServerError, err
 	}
 	if exact != nil {
-		resp, err := explainResponseFromRecord(exact)
+		resp, err := responseFromRecord(exact)
 		if err != nil {
-			return explainInsightResponse{}, http.StatusInternalServerError, err
+			return insightResponse{}, http.StatusInternalServerError, err
 		}
 		resp.Cached = true
 		return resp, http.StatusOK, nil
 	}
 
-	output, _, err := dep.AI.GenerateExplain(ctx, input)
+	outputJSON, err := generateInsightJSON(ctx, res.Provider, kind, input)
 	if err != nil {
-		return explainInsightResponse{}, http.StatusBadGateway, err
-	}
-	outputJSON, err := json.Marshal(output)
-	if err != nil {
-		return explainInsightResponse{}, http.StatusInternalServerError, err
+		return insightResponse{}, http.StatusBadGateway, err
 	}
 	record := storage.AIInsightRecord{
 		ServiceID:     serviceID,
 		RunTimestamp:  input.RunAt,
 		Kind:          kind,
 		Model:         modelName,
-		PromptVersion: ai.PromptVersionExplain,
+		PromptVersion: promptVersionForKind(kind),
 		InputHash:     inputHash,
-		OutputJSON:    string(outputJSON),
+		OutputJSON:    outputJSON,
 		CreatedAt:     dep.Now().UTC(),
 	}
 	if err := dep.Store.SaveAIInsight(ctx, record); err != nil {
-		return explainInsightResponse{}, http.StatusInternalServerError, err
+		return insightResponse{}, http.StatusInternalServerError, err
 	}
 
-	rec, err := dep.Store.GetAIInsightByFingerprint(ctx, serviceID, input.RunAt, kind, modelName, ai.PromptVersionExplain, inputHash)
+	rec, err := dep.Store.GetAIInsightByFingerprint(ctx, serviceID, input.RunAt, kind, modelName, promptVersionForKind(kind), inputHash)
 	if err != nil {
-		return explainInsightResponse{}, http.StatusInternalServerError, err
+		return insightResponse{}, http.StatusInternalServerError, err
 	}
 	if rec == nil {
 		rec = &record
 	}
-	resp, err := explainResponseFromRecord(rec)
+	resp, err := responseFromRecord(rec)
 	if err != nil {
-		return explainInsightResponse{}, http.StatusInternalServerError, err
+		return insightResponse{}, http.StatusInternalServerError, err
 	}
 	resp.Cached = false
 	return resp, http.StatusCreated, nil
 }
 
-func buildExplainRequest(ctx context.Context, dep Dependencies, serviceID int64) (ai.ExplainInput, string, error) {
+func buildInsightInput(ctx context.Context, dep Dependencies, serviceID int64) (ai.ExplainInput, error) {
 	svc, err := dep.Store.GetService(ctx, serviceID)
 	if err != nil {
-		return ai.ExplainInput{}, "", err
+		return ai.ExplainInput{}, err
 	}
 	score, ok, err := dep.Store.GetLatestScore(ctx, serviceID)
 	if err != nil {
-		return ai.ExplainInput{}, "", err
+		return ai.ExplainInput{}, err
 	}
 	if !ok {
-		return ai.ExplainInput{}, "", fmt.Errorf("service %d has no score history", serviceID)
+		return ai.ExplainInput{}, fmt.Errorf("service %d has no score history", serviceID)
 	}
 
 	raw := map[model.MetricType]float64{}
 	norm := map[model.MetricType]float64{}
+	pcts := map[model.MetricType]int{}
 	evByMetric := map[model.MetricType][]model.EvidenceItem{}
 	for _, mt := range model.AllMetrics {
 		pt, ok, err := dep.Store.GetLatestMetricValue(ctx, serviceID, mt)
 		if err != nil {
-			return ai.ExplainInput{}, "", err
+			return ai.ExplainInput{}, err
 		}
 		if ok {
 			raw[mt] = pt.Value
@@ -788,43 +977,46 @@ func buildExplainRequest(ctx context.Context, dep Dependencies, serviceID int64)
 
 		cohort, err := dep.Store.GetLatestMetricValues(ctx, mt)
 		if err != nil {
-			return ai.ExplainInput{}, "", err
+			return ai.ExplainInput{}, err
 		}
 		if ok {
 			minV, maxV := minMaxLatestMetricValues(cohort)
 			norm[mt] = minMaxNormalize(pt.Value, minV, maxV)
+			pcts[mt] = cohortPercentile(cohort, pt.Value)
 		}
 
 		evs, err := dep.Store.ListEvidenceLatest(ctx, serviceID, mt)
 		if err != nil {
-			return ai.ExplainInput{}, "", err
+			return ai.ExplainInput{}, err
 		}
 		if len(evs) > 0 {
 			evByMetric[mt] = evs
 		}
 	}
 
-	modelName := strings.TrimSpace(dep.AIModel)
-	if modelName == "" {
-		modelName = "openrouter"
-	}
-	return ai.BuildExplainInput(serviceID, svc.Name, score.Timestamp, score.Score, raw, norm, evByMetric), modelName, nil
+	return ai.BuildExplainInput(serviceID, svc.Name, score.Timestamp, score.Score, raw, norm, pcts, evByMetric), nil
 }
 
-func explainResponseFromRecord(rec *storage.AIInsightRecord) (explainInsightResponse, error) {
-	var out ai.ExplainOutput
-	dec := json.NewDecoder(strings.NewReader(rec.OutputJSON))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		return explainInsightResponse{}, err
+// cohortPercentile returns the percentile rank (0..100) of value v within the
+// latest-run cohort, using the count of strictly-smaller values as the rank.
+func cohortPercentile(cohort []storage.LatestMetricValue, v float64) int {
+	n := len(cohort)
+	if n <= 1 {
+		return 100
 	}
-	validated, err := ai.ValidateExplainOutput(out)
-	if err != nil {
-		return explainInsightResponse{}, err
+	less := 0
+	for _, item := range cohort {
+		if item.Value < v {
+			less++
+		}
 	}
+	return percentileRank(less, n)
+}
+
+func responseFromRecord(rec *storage.AIInsightRecord) (insightResponse, error) {
 	runAt := rec.RunTimestamp
 	createdAt := rec.CreatedAt
-	return explainInsightResponse{
+	resp := insightResponse{
 		ServiceID:     rec.ServiceID,
 		Kind:          rec.Kind,
 		Enabled:       true,
@@ -834,8 +1026,60 @@ func explainResponseFromRecord(rec *storage.AIInsightRecord) (explainInsightResp
 		PromptVersion: rec.PromptVersion,
 		RunAt:         &runAt,
 		CreatedAt:     &createdAt,
-		Explanation:   &validated,
-	}, nil
+	}
+
+	switch rec.Kind {
+	case "recommend":
+		var out ai.RecommendOutput
+		dec := json.NewDecoder(strings.NewReader(rec.OutputJSON))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&out); err != nil {
+			return insightResponse{}, err
+		}
+		validated, err := ai.ValidateRecommendOutput(out)
+		if err != nil {
+			return insightResponse{}, err
+		}
+		resp.Recommendations = &validated
+	default:
+		var out ai.ExplainOutput
+		dec := json.NewDecoder(strings.NewReader(rec.OutputJSON))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&out); err != nil {
+			return insightResponse{}, err
+		}
+		validated, err := ai.ValidateExplainOutput(out)
+		if err != nil {
+			return insightResponse{}, err
+		}
+		resp.Explanation = &validated
+	}
+
+	return resp, nil
+}
+
+// generateInsightJSON calls the appropriate provider method for the insight
+// kind and returns the validated output marshalled to JSON for caching.
+func generateInsightJSON(ctx context.Context, provider ai.Provider, kind string, input ai.ExplainInput) (string, error) {
+	switch kind {
+	case "recommend":
+		out, _, err := provider.GenerateRecommend(ctx, input)
+		if err != nil {
+			return "", err
+		}
+		b, err := json.Marshal(out)
+		return string(b), err
+	default:
+		out, _, err := provider.GenerateExplain(ctx, input)
+		if err != nil {
+			return "", err
+		}
+		// Replace model-supplied driver numbers with authoritative
+		// server-computed values (normalized, contribution share, percentile).
+		out = ai.EnrichExplainOutput(out, input)
+		b, err := json.Marshal(out)
+		return string(b), err
+	}
 }
 
 func normalizeInsightKind(kind string) (string, error) {
@@ -843,10 +1087,19 @@ func normalizeInsightKind(kind string) (string, error) {
 	if kind == "" {
 		kind = "explain"
 	}
-	if kind != "explain" {
+	switch kind {
+	case "explain", "recommend":
+		return kind, nil
+	default:
 		return "", fmt.Errorf("unsupported insight kind %q", kind)
 	}
-	return kind, nil
+}
+
+func promptVersionForKind(kind string) string {
+	if kind == "recommend" {
+		return ai.PromptVersionRecommend
+	}
+	return ai.PromptVersionExplain
 }
 
 func minMaxLatestMetricValues(items []storage.LatestMetricValue) (float64, float64) {
