@@ -108,11 +108,16 @@ func TestTopMetricDiffs(t *testing.T) {
 }
 
 type fakeAIProvider struct {
-	output ai.ExplainOutput
+	output    ai.ExplainOutput
+	recommend ai.RecommendOutput
 }
 
 func (f fakeAIProvider) GenerateExplain(_ context.Context, _ ai.ExplainInput) (ai.ExplainOutput, string, error) {
 	return f.output, "fake-model", nil
+}
+
+func (f fakeAIProvider) GenerateRecommend(_ context.Context, _ ai.ExplainInput) (ai.RecommendOutput, string, error) {
+	return f.recommend, "fake-model", nil
 }
 
 func newTestStore(t *testing.T) *storage.Store {
@@ -186,7 +191,7 @@ func TestInsightsGetWhenDisabled(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status=%d, want 200", rr.Code)
 	}
-	var resp explainInsightResponse
+	var resp insightResponse
 	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -217,7 +222,7 @@ func TestGenerateExplainInsight(t *testing.T) {
 		t.Fatalf("status=%d body=%s, want 201", rr.Code, rr.Body.String())
 	}
 
-	var created explainInsightResponse
+	var created insightResponse
 	if err := json.NewDecoder(rr.Body).Decode(&created); err != nil {
 		t.Fatalf("decode create: %v", err)
 	}
@@ -235,12 +240,85 @@ func TestGenerateExplainInsight(t *testing.T) {
 		t.Fatalf("get status=%d, want 200", getRR.Code)
 	}
 
-	var cached explainInsightResponse
+	var cached insightResponse
 	if err := json.NewDecoder(getRR.Body).Decode(&cached); err != nil {
 		t.Fatalf("decode get: %v", err)
 	}
 	if !cached.Cached || cached.Explanation == nil {
 		t.Fatalf("expected cached explanation, got %+v", cached)
+	}
+}
+
+func TestGenerateRecommendInsight(t *testing.T) {
+	st := newTestStore(t)
+	serviceID := seedInsightService(t, st)
+	now := time.Date(2026, 6, 10, 12, 5, 0, 0, time.UTC)
+	h := New(Dependencies{
+		Store: st,
+		AI: fakeAIProvider{recommend: ai.RecommendOutput{
+			Headline: "Reduce external exposure and configuration drift",
+			Recommendations: []ai.Recommendation{
+				{Title: "Replace NodePort with ClusterIP behind Ingress", Metric: "FE", Priority: "high", Rationale: "The service is directly exposed; routing through Ingress shrinks the exposure surface.", ExpectedImpact: []string{"FE", "OCM"}, Evidence: []string{"Externally exposed service: payments"}},
+				{Title: "Consolidate per-environment overrides", Metric: "CDR", Priority: "medium", Rationale: "Multiple environment overrides increase drift risk.", ExpectedImpact: []string{"CDR"}},
+			},
+			Confidence: "medium",
+		}},
+		AIModel: "fake-model",
+		Now:     func() time.Time { return now },
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/services/"+itoa(serviceID)+"/insights:generate?kind=recommend", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s, want 201", rr.Code, rr.Body.String())
+	}
+
+	var created insightResponse
+	if err := json.NewDecoder(rr.Body).Decode(&created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	if created.Kind != "recommend" {
+		t.Fatalf("kind=%q, want recommend", created.Kind)
+	}
+	if created.Recommendations == nil || len(created.Recommendations.Recommendations) != 2 {
+		t.Fatalf("missing recommendations in create response: %+v", created)
+	}
+	if created.Explanation != nil {
+		t.Fatalf("recommend response should not carry an explanation: %+v", created)
+	}
+	if created.Cached {
+		t.Fatal("expected first generation not to be marked cached")
+	}
+
+	// Second generation should hit the cache and be marked cached.
+	dupReq := httptest.NewRequest(http.MethodPost, "/services/"+itoa(serviceID)+"/insights:generate?kind=recommend", nil)
+	dupRR := httptest.NewRecorder()
+	h.ServeHTTP(dupRR, dupReq)
+	if dupRR.Code != http.StatusOK {
+		t.Fatalf("dup status=%d, want 200", dupRR.Code)
+	}
+	var dup insightResponse
+	if err := json.NewDecoder(dupRR.Body).Decode(&dup); err != nil {
+		t.Fatalf("decode dup: %v", err)
+	}
+	if !dup.Cached || dup.Recommendations == nil {
+		t.Fatalf("expected cached recommendations, got %+v", dup)
+	}
+
+	// The recommend insight is retrievable via GET.
+	getReq := httptest.NewRequest(http.MethodGet, "/services/"+itoa(serviceID)+"/insights?kind=recommend", nil)
+	getRR := httptest.NewRecorder()
+	h.ServeHTTP(getRR, getReq)
+	if getRR.Code != http.StatusOK {
+		t.Fatalf("get status=%d, want 200", getRR.Code)
+	}
+	var cached insightResponse
+	if err := json.NewDecoder(getRR.Body).Decode(&cached); err != nil {
+		t.Fatalf("decode get: %v", err)
+	}
+	if cached.Status != "ready" || cached.Recommendations == nil {
+		t.Fatalf("expected ready cached recommendations, got %+v", cached)
 	}
 }
 
