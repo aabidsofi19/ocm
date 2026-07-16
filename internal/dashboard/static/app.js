@@ -23,7 +23,12 @@ let state = {
   overview: null,      // from /api/overview
   selectedService: null, // id — null means repo-wide view
   view: 'overview',
-  explainInsights: {}, // serviceId -> latest insight response
+  explainInsights: {}, // serviceId -> latest explain insight response
+  recommendInsights: {}, // serviceId -> latest recommend insight response
+  settings: null,      // from /api/settings — the editable document
+  settingsMeta: null,  // read-only context: key presence, features, defaults
+  settingsDirty: false,
+  models: [],          // from /api/settings/models
 };
 
 /* ─── API helper ─── */
@@ -48,6 +53,30 @@ async function fetchExplainInsight(serviceId) {
 
 async function generateExplainInsight(serviceId) {
   return apiRequest(`/services/${serviceId}/insights:generate?kind=explain`, { method: 'POST' });
+}
+
+async function fetchRecommendInsight(serviceId) {
+  return api(`/services/${serviceId}/insights?kind=recommend`);
+}
+
+async function generateRecommendInsight(serviceId) {
+  return apiRequest(`/services/${serviceId}/insights:generate?kind=recommend`, { method: 'POST' });
+}
+
+async function fetchSettings() {
+  return api('/settings');
+}
+
+async function saveSettings(settings) {
+  return apiRequest('/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  });
+}
+
+async function fetchModelCatalog() {
+  return api('/settings/models');
 }
 
 /* ─── Format helpers ─── */
@@ -229,6 +258,7 @@ function selectService(id) {
     loadServiceDetail(id);
   } else {
     renderAIExplainCard(null);
+    renderAIRecommendCard(null);
     clearServiceCharts();
   }
 }
@@ -335,6 +365,7 @@ function renderRepoOverview(ov) {
   const ruleCard = $('#ruleSummaryCard');
   if (ruleCard) ruleCard.style.display = 'none';
   renderAIExplainCard(null);
+  renderAIRecommendCard(null);
 }
 
 function renderBiggestMovers(ov) {
@@ -429,6 +460,7 @@ function renderServiceOverview(ov) {
 
   renderServiceInsights(svcData);
   renderAIExplainCard(state.explainInsights[String(state.selectedService)] || null);
+  renderAIRecommendCard(state.recommendInsights[String(state.selectedService)] || null);
 
   // Page title
   $('#pageTitle').textContent = svcName || 'Service Overview';
@@ -638,14 +670,16 @@ function renderServicesTable() {
    ═══════════════════════════════════════════ */
 async function loadServiceDetail(serviceId) {
   try {
-    // Load all metric series + scores in parallel
-    const [scores, explainState, ...metricSeries] = await Promise.all([
+    // Load all metric series + scores + AI insight state in parallel
+    const [scores, explainState, recommendState, ...metricSeries] = await Promise.all([
       api(`/services/${serviceId}/scores`),
       fetchExplainInsight(serviceId),
+      fetchRecommendInsight(serviceId),
       ...METRICS.map(m => api(`/services/${serviceId}/metrics/${m.key}`)),
     ]);
 
     state.explainInsights[String(serviceId)] = explainState;
+    state.recommendInsights[String(serviceId)] = recommendState;
     const metricData = {};
     METRICS.forEach((m, i) => { metricData[m.key] = metricSeries[i]; });
 
@@ -655,14 +689,17 @@ async function loadServiceDetail(serviceId) {
     drawSparklines(metricData);
     if (state.selectedService === serviceId) {
       renderAIExplainCard(explainState);
+      renderAIRecommendCard(recommendState);
     }
   } catch (e) {
     console.error('Service detail load failed:', e);
-    renderAIExplainCard({
+    const errState = {
       enabled: false,
       status: 'error',
       message: 'Failed to load AI insight state: ' + e.message,
-    });
+    };
+    renderAIExplainCard(errState);
+    renderAIRecommendCard(errState);
   }
 }
 
@@ -673,9 +710,10 @@ function renderAIExplainCard(data) {
   const meta = $('#aiExplainMeta');
   const content = $('#aiExplainContent');
   const headline = $('#aiExplainHeadline');
+  const summary = $('#aiExplainSummary');
   const drivers = $('#aiExplainDrivers');
   const evidence = $('#aiExplainEvidence');
-  if (!card || !btn || !status || !meta || !content || !headline || !drivers || !evidence) return;
+  if (!card || !btn || !status || !meta || !content || !headline || !summary || !drivers || !evidence) return;
 
   if (isRepoView() || state.selectedService === null) {
     card.style.display = 'none';
@@ -688,7 +726,8 @@ function renderAIExplainCard(data) {
   content.style.display = 'none';
   drivers.innerHTML = '';
   evidence.innerHTML = '';
-  headline.textContent = '';
+  headline.innerHTML = '';
+  summary.textContent = '';
 
   if (!data) {
     status.textContent = 'Loading AI insight state...';
@@ -706,8 +745,10 @@ function renderAIExplainCard(data) {
     return;
   }
 
+  const ex = data.explanation;
   status.textContent = 'Cached explanation available.';
   const metaParts = [];
+  if (ex.confidence) metaParts.push(`Confidence: ${ex.confidence}`);
   if (data.model) metaParts.push(`Model: ${data.model}`);
   if (data.createdAt) metaParts.push(`Generated: ${new Date(data.createdAt).toLocaleString()}`);
   if (metaParts.length > 0) {
@@ -716,14 +757,41 @@ function renderAIExplainCard(data) {
   }
 
   content.style.display = '';
-  headline.textContent = data.explanation.headline || '';
-  const conf = data.explanation.confidence ? ` (${data.explanation.confidence} confidence)` : '';
-  const ds = Array.isArray(data.explanation.drivers) ? data.explanation.drivers : [];
-  drivers.innerHTML = ds.map(d =>
-    `<li><strong>${escapeHTML(d.metric)}</strong> (${fmtShort(d.normalized)}) — ${escapeHTML(d.why || '')}${conf && d === ds[0] ? escapeHTML(conf) : ''}</li>`
-  ).join('');
-  const evs = Array.isArray(data.explanation.evidence) ? data.explanation.evidence : [];
+  const conf = ex.confidence
+    ? `<span class="exp-conf exp-conf--${escapeHTML(String(ex.confidence).toLowerCase())}">${escapeHTML(ex.confidence)}</span>`
+    : '';
+  headline.innerHTML = `<span>${escapeHTML(ex.headline || '')}</span>${conf}`;
+  summary.textContent = ex.summary || '';
+
+  const ds = Array.isArray(ex.drivers) ? ex.drivers : [];
+  drivers.innerHTML = ds.map(d => {
+    const normPct = Math.round(clamp01num(d.normalized) * 100);
+    const sharePct = Math.round(clamp01num(d.contribution) * 100);
+    const pctBadge = (d.percentile !== null && d.percentile !== undefined)
+      ? `<span class="exp-pct" title="Cohort percentile">p${d.percentile}</span>` : '';
+    const share = (d.contribution !== null && d.contribution !== undefined && d.contribution > 0)
+      ? `<span class="exp-share" title="Share of composite score">${sharePct}% of score</span>` : '';
+    return `<div class="exp-driver">
+      <div class="exp-driver-head">
+        <span class="exp-metric">${escapeHTML(d.metric || '')}</span>
+        ${pctBadge}
+        ${share}
+        <span class="exp-norm">norm ${fmtShort(d.normalized)}</span>
+      </div>
+      <div class="exp-bar"><div class="exp-bar-fill" style="width:${normPct}%"></div></div>
+      <div class="exp-why">${escapeHTML(d.why || '')}</div>
+    </div>`;
+  }).join('');
+
+  const evs = Array.isArray(ex.evidence) ? ex.evidence : [];
   evidence.innerHTML = evs.map(item => `<li>${escapeHTML(item)}</li>`).join('');
+}
+
+function clamp01num(v) {
+  v = Number(v) || 0;
+  if (v < 0) return 0;
+  if (v > 1) return 1;
+  return v;
 }
 
 async function handleExplainGenerate() {
@@ -743,6 +811,116 @@ async function handleExplainGenerate() {
     renderAIExplainCard(resp);
   } catch (e) {
     status.textContent = 'AI explanation error: ' + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+
+const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
+
+function renderAIRecommendCard(data) {
+  const card = $('#aiRecommendCard');
+  const btn = $('#aiRecommendBtn');
+  const status = $('#aiRecommendStatus');
+  const meta = $('#aiRecommendMeta');
+  const content = $('#aiRecommendContent');
+  const headline = $('#aiRecommendHeadline');
+  const list = $('#aiRecommendList');
+  if (!card || !btn || !status || !meta || !content || !headline || !list) return;
+
+  if (isRepoView() || state.selectedService === null) {
+    card.style.display = 'none';
+    return;
+  }
+  card.style.display = '';
+  btn.disabled = false;
+  btn.textContent = 'Recommend Fixes';
+  meta.style.display = 'none';
+  content.style.display = 'none';
+  list.innerHTML = '';
+  headline.textContent = '';
+
+  if (!data) {
+    status.textContent = 'Loading AI insight state...';
+    return;
+  }
+
+  if (!data.enabled) {
+    status.textContent = data.message || 'AI insight generation is disabled.';
+    btn.disabled = true;
+    return;
+  }
+
+  if (data.status !== 'ready' || !data.recommendations) {
+    status.textContent = data.message || 'No cached AI recommendations yet.';
+    return;
+  }
+
+  status.textContent = 'Cached recommendations available.';
+  const metaParts = [];
+  if (data.recommendations.confidence) metaParts.push(`Confidence: ${data.recommendations.confidence}`);
+  if (data.model) metaParts.push(`Model: ${data.model}`);
+  if (data.createdAt) metaParts.push(`Generated: ${new Date(data.createdAt).toLocaleString()}`);
+  if (metaParts.length > 0) {
+    meta.style.display = '';
+    meta.textContent = metaParts.join(' · ');
+  }
+
+  content.style.display = '';
+  headline.textContent = data.recommendations.headline || '';
+
+  const recs = Array.isArray(data.recommendations.recommendations)
+    ? data.recommendations.recommendations.slice()
+    : [];
+  recs.sort((a, b) => (PRIORITY_RANK[a.priority] ?? 3) - (PRIORITY_RANK[b.priority] ?? 3));
+
+  list.innerHTML = recs.map(r => {
+    const pr = (r.priority || 'low').toLowerCase();
+    const effort = r.effort
+      ? `<span class="rec-effort" title="Implementation effort">effort: ${escapeHTML(String(r.effort).toLowerCase())}</span>`
+      : '';
+    const steps = Array.isArray(r.steps) && r.steps.length > 0
+      ? `<ol class="rec-steps">${r.steps.map(s => `<li>${escapeHTML(s)}</li>`).join('')}</ol>`
+      : '';
+    const impact = Array.isArray(r.expectedImpact) && r.expectedImpact.length > 0
+      ? `<div class="rec-impact">Expected impact: ${r.expectedImpact.map(m => `<span class="rec-chip">${escapeHTML(m)} ↓</span>`).join(' ')}</div>`
+      : '';
+    const ev = Array.isArray(r.evidence) && r.evidence.length > 0
+      ? `<div class="rec-addresses"><span class="rec-addresses-label">Addresses</span><ul class="rec-evidence">${r.evidence.map(e => `<li>${escapeHTML(e)}</li>`).join('')}</ul></div>`
+      : '';
+    return `<li class="rec-item">
+      <div class="rec-head">
+        <span class="rec-prio rec-prio--${escapeHTML(pr)}">${escapeHTML(pr)}</span>
+        <span class="rec-metric">${escapeHTML(r.metric || '')}</span>
+        ${effort}
+        <span class="rec-title">${escapeHTML(r.title || '')}</span>
+      </div>
+      <div class="rec-rationale">${escapeHTML(r.rationale || '')}</div>
+      ${steps}
+      ${impact}
+      ${ev}
+    </li>`;
+  }).join('');
+}
+
+async function handleRecommendGenerate() {
+  const serviceId = state.selectedService;
+  if (serviceId === null) return;
+
+  const btn = $('#aiRecommendBtn');
+  const status = $('#aiRecommendStatus');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Generating...';
+  status.textContent = 'Generating AI recommendations...';
+
+  try {
+    const resp = await generateRecommendInsight(serviceId);
+    state.recommendInsights[String(serviceId)] = resp;
+    renderAIRecommendCard(resp);
+  } catch (e) {
+    status.textContent = 'AI recommendation error: ' + e.message;
   } finally {
     btn.disabled = false;
     btn.textContent = prev;
@@ -1152,6 +1330,257 @@ function closeModal() {
 /* ═══════════════════════════════════════════
    View switching
    ═══════════════════════════════════════════ */
+/* ═══════════════════════════════════════════
+   Settings
+   ═══════════════════════════════════════════ */
+
+// Bindings map each form control to its path in the settings document, so
+// reading and writing the form stay in sync with one list.
+const SETTINGS_BINDINGS = [
+  { sel: '#setAIProvider',      path: ['ai', 'provider'],                   type: 'string' },
+  { sel: '#setAIBaseURL',       path: ['ai', 'baseUrl'],                    type: 'string' },
+  { sel: '#setAIDefaultModel',  path: ['ai', 'defaultModel'],               type: 'string' },
+  { sel: '#setAITemperature',   path: ['ai', 'temperature'],                type: 'number' },
+  { sel: '#setAITimeout',       path: ['ai', 'timeoutSeconds'],             type: 'int' },
+  { sel: '#setServiceKey',      path: ['analysis', 'serviceKeyStrategy'],   type: 'string' },
+  { sel: '#setCVWindow',        path: ['analysis', 'cvWindowDays'],         type: 'int' },
+  { sel: '#setOutlierZ',        path: ['detection', 'outlierZ'],            type: 'number' },
+  { sel: '#setTrendZ',          path: ['detection', 'trendZ'],              type: 'number' },
+  { sel: '#setTrendBaselineK',  path: ['detection', 'trendBaselineK'],      type: 'int' },
+  { sel: '#setTrendMinPoints',  path: ['detection', 'trendMinPoints'],      type: 'int' },
+  { sel: '#setMoversLimit',     path: ['detection', 'moversLimit'],         type: 'int' },
+  { sel: '#setAlertsLimit',     path: ['detection', 'alertsLimit'],         type: 'int' },
+];
+
+function getPath(obj, path) {
+  return path.reduce((acc, k) => (acc == null ? acc : acc[k]), obj);
+}
+
+function setPath(obj, path, value) {
+  const last = path[path.length - 1];
+  const parent = path.slice(0, -1).reduce((acc, k) => (acc[k] = acc[k] || {}), obj);
+  parent[last] = value;
+}
+
+function settingsBanner(kind, message) {
+  const el = $('#settingsBanner');
+  if (!message) {
+    el.style.display = 'none';
+    return;
+  }
+  el.className = `settings-status settings-status--${kind}`;
+  el.textContent = message;
+  el.style.display = '';
+}
+
+function markSettingsDirty(dirty) {
+  state.settingsDirty = dirty;
+  $('#settingsDirty').style.display = dirty ? '' : 'none';
+}
+
+async function loadSettings() {
+  try {
+    const payload = await fetchSettings();
+    state.settings = payload.settings;
+    state.settingsMeta = payload.meta;
+    renderSettings();
+    markSettingsDirty(false);
+    // The catalog is best-effort: the model fields stay usable as free text.
+    loadModelCatalog();
+  } catch (err) {
+    settingsBanner('err', `Could not load settings: ${err.message}`);
+  }
+}
+
+async function loadModelCatalog() {
+  try {
+    const res = await fetchModelCatalog();
+    state.models = res.models || [];
+    if (res.warning) {
+      $('#setModelHint').textContent =
+        `Could not load the model list (${res.warning}). Type a model ID manually.`;
+    } else if (state.models.length) {
+      $('#setModelHint').textContent =
+        `Used by any feature set to “Use default”. ${state.models.length} models available.`;
+    }
+    renderModelOptions();
+  } catch (err) {
+    $('#setModelHint').textContent =
+      `Could not load the model list (${err.message}). Type a model ID manually.`;
+  }
+}
+
+function renderModelOptions() {
+  const list = $('#modelOptions');
+  list.innerHTML = state.models
+    .map(m => `<option value="${escapeHTML(m.id)}">${escapeHTML(m.name)}</option>`)
+    .join('');
+  // Feature dropdowns are rebuilt so they pick up the freshly loaded catalog,
+  // but not while a control there has focus: the catalog can arrive mid-edit
+  // and rebuilding would discard keystrokes not yet committed to state.
+  if ($('#setFeatureModels')?.contains(document.activeElement)) {
+    document.activeElement.addEventListener('blur', renderFeatureModels, { once: true });
+    return;
+  }
+  renderFeatureModels();
+}
+
+function renderSettings() {
+  const s = state.settings;
+  if (!s) return;
+
+  for (const b of SETTINGS_BINDINGS) {
+    const el = $(b.sel);
+    if (!el) continue;
+    el.value = getPath(s, b.path);
+  }
+  $('#setAITemperatureValue').textContent = Number(s.ai.temperature).toFixed(2);
+
+  const meta = state.settingsMeta || {};
+  const dot = $('#setKeyDot');
+  const text = $('#setKeyText');
+  if (meta.apiKeyPresent) {
+    dot.className = 'status-dot status-dot--ok';
+    text.textContent = 'Key detected in environment';
+  } else {
+    dot.className = 'status-dot status-dot--err';
+    text.textContent = 'No key found — AI requests will fail';
+  }
+
+  applyProviderState();
+  renderFeatureModels();
+}
+
+// AI sub-fields are meaningless while the provider is off, so dim them.
+function applyProviderState() {
+  const off = $('#setAIProvider').value === 'off';
+  $('#setAIFields').classList.toggle('is-disabled', off);
+  $('#setFeatureModelsSection').classList.toggle('is-disabled', off);
+}
+
+function renderFeatureModels() {
+  const container = $('#setFeatureModels');
+  const s = state.settings;
+  if (!container || !s) return;
+
+  const features = (state.settingsMeta && state.settingsMeta.features) || [];
+  container.innerHTML = '';
+
+  for (const f of features) {
+    const override = s.ai.featureModels && s.ai.featureModels[f.key];
+    const row = document.createElement('div');
+    row.className = 'feature-row';
+
+    const known = state.models.some(m => m.id === override);
+    const options = [
+      `<option value="">Use default (${escapeHTML(s.ai.defaultModel)})</option>`,
+      ...state.models.map(m =>
+        `<option value="${escapeHTML(m.id)}"${m.id === override ? ' selected' : ''}>${escapeHTML(m.name)}</option>`),
+    ];
+    // Keep a model that isn't in the catalog (or a catalog that failed to load)
+    // selectable rather than silently resetting it to the default.
+    if (override && !known) {
+      options.splice(1, 0, `<option value="${escapeHTML(override)}" selected>${escapeHTML(override)} (custom)</option>`);
+    }
+
+    row.innerHTML = `
+      <div>
+        <div class="feature-name">${escapeHTML(f.label)}</div>
+        <div class="feature-meta">Currently: ${escapeHTML(f.model)}</div>
+      </div>
+      <div class="feature-controls">
+        <select class="select" data-feature="${escapeHTML(f.key)}">${options.join('')}</select>
+        <input class="input" type="text" list="modelOptions" data-feature-custom="${escapeHTML(f.key)}"
+               placeholder="or type a model ID" value="${escapeHTML(override && !known ? override : '')}" />
+      </div>`;
+
+    row.querySelector('[data-feature]').addEventListener('change', (e) => {
+      setFeatureModel(f.key, e.target.value);
+    });
+    row.querySelector('[data-feature-custom]').addEventListener('change', (e) => {
+      setFeatureModel(f.key, e.target.value.trim());
+    });
+    container.appendChild(row);
+  }
+}
+
+function setFeatureModel(feature, value) {
+  const s = state.settings;
+  if (!s) return;
+  s.ai.featureModels = s.ai.featureModels || {};
+  if (!value) delete s.ai.featureModels[feature];
+  else s.ai.featureModels[feature] = value;
+  markSettingsDirty(true);
+}
+
+// readSettingsForm returns the form contents, or null after reporting the first
+// invalid field.
+function readSettingsForm() {
+  const out = JSON.parse(JSON.stringify(state.settings));
+  for (const b of SETTINGS_BINDINGS) {
+    const el = $(b.sel);
+    if (!el) continue;
+    let value = el.value;
+    if (b.type === 'number' || b.type === 'int') {
+      value = b.type === 'int' ? parseInt(value, 10) : parseFloat(value);
+      if (Number.isNaN(value)) {
+        settingsBanner('err', `${el.previousElementSibling?.textContent?.trim() || b.sel} needs a number.`);
+        el.focus();
+        return null;
+      }
+    } else {
+      value = value.trim();
+    }
+    setPath(out, b.path, value);
+  }
+  return out;
+}
+
+async function handleSettingsSave() {
+  const btn = $('#settingsSaveBtn');
+  const payload = readSettingsForm();
+  if (!payload) return;
+
+  btn.disabled = true;
+  btn.textContent = 'Saving...';
+  try {
+    const res = await saveSettings(payload);
+    state.settings = res.settings;
+    state.settingsMeta = res.meta;
+    renderSettings();
+    markSettingsDirty(false);
+    settingsBanner('ok', 'Settings saved. Analysis changes apply on the next Refresh.');
+    // Detection thresholds feed the overview, so pull fresh data.
+    loadAll();
+  } catch (err) {
+    settingsBanner('err', extractError(err.message));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Save settings';
+  }
+}
+
+// Server errors arrive as "<status> <json body>"; show just the message.
+function extractError(raw) {
+  const match = raw.match(/\{[\s\S]*\}$/);
+  if (match) {
+    try {
+      const parsed = JSON.parse(match[0]);
+      if (parsed.error) return parsed.error;
+    } catch { /* fall through to the raw text */ }
+  }
+  return raw;
+}
+
+function handleSettingsReset() {
+  const defaults = state.settingsMeta && state.settingsMeta.defaults;
+  if (!defaults) return;
+  state.settings = JSON.parse(JSON.stringify(defaults));
+  renderSettings();
+  markSettingsDirty(true);
+  settingsBanner('warn', 'Defaults restored in the form — click Save settings to apply them.');
+}
+
 function switchView(view) {
   state.view = view;
   $$('.sidebar-link').forEach(el => {
@@ -1159,9 +1588,18 @@ function switchView(view) {
   });
   $('#overviewView').style.display = view === 'overview' ? '' : 'none';
   $('#servicesView').style.display = view === 'services' ? '' : 'none';
+  $('#settingsView').style.display = view === 'settings' ? '' : 'none';
+  // The service picker doesn't apply to settings.
+  $('#serviceSelect').style.display =
+    view === 'settings' || state.services.length === 0 ? 'none' : '';
 
   if (view === 'services') {
     $('#pageTitle').textContent = 'Services';
+  } else if (view === 'settings') {
+    $('#pageTitle').textContent = 'Settings';
+    settingsBanner(null, '');
+    // Reloading on entry avoids showing a stale form if another tab saved.
+    if (!state.settingsDirty) loadSettings();
   } else {
     // Re-render overview to set proper title
     renderOverview();
@@ -1193,6 +1631,26 @@ document.addEventListener('DOMContentLoaded', () => {
   // Refresh (recompute + reload)
   $('#refreshBtn').addEventListener('click', recomputeAndReload);
   $('#aiExplainBtn')?.addEventListener('click', handleExplainGenerate);
+  $('#aiRecommendBtn')?.addEventListener('click', handleRecommendGenerate);
+
+  // Settings
+  $('#settingsSaveBtn')?.addEventListener('click', handleSettingsSave);
+  $('#settingsResetBtn')?.addEventListener('click', handleSettingsReset);
+  for (const b of SETTINGS_BINDINGS) {
+    $(b.sel)?.addEventListener('input', () => markSettingsDirty(true));
+  }
+  $('#setAIProvider')?.addEventListener('change', applyProviderState);
+  $('#setAITemperature')?.addEventListener('input', (e) => {
+    $('#setAITemperatureValue').textContent = Number(e.target.value).toFixed(2);
+  });
+  // Feature rows show the default model in their "Use default" label.
+  $('#setAIDefaultModel')?.addEventListener('change', (e) => {
+    if (state.settings) state.settings.ai.defaultModel = e.target.value.trim();
+    renderFeatureModels();
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (state.settingsDirty) e.preventDefault();
+  });
 
   // Modal
   $('#closeModalBtn').addEventListener('click', closeModal);

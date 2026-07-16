@@ -26,6 +26,10 @@
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2 4h12M2 8h12M2 12h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           Services
         </button>
+        <button class="sidebar-link" data-view="settings">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.25" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v1.75M8 12.75v1.75M14.5 8h-1.75M3.25 8H1.5M12.6 3.4l-1.24 1.24M4.64 11.36L3.4 12.6M12.6 12.6l-1.24-1.24M4.64 4.64L3.4 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          Settings
+        </button>
       </div>
       <div class="sidebar-section" id="serviceListSection" style="display:none">
         <div class="sidebar-label">Services</div>
@@ -141,12 +145,33 @@
             <div class="muted" id="aiExplainStatus">Select a service to load AI insight state.</div>
             <div class="muted" id="aiExplainMeta" style="margin-top:8px;display:none"></div>
             <div id="aiExplainContent" style="display:none;margin-top:12px">
-              <div style="font-weight:600;color:var(--text-primary);margin-bottom:8px" id="aiExplainHeadline"></div>
-              <ul class="rule-list" id="aiExplainDrivers"></ul>
-              <div style="margin-top:12px">
-                <div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px">Evidence</div>
+              <div class="exp-headline" id="aiExplainHeadline"></div>
+              <div class="exp-summary" id="aiExplainSummary"></div>
+              <div class="exp-section-label">Top drivers</div>
+              <div class="exp-drivers" id="aiExplainDrivers"></div>
+              <div style="margin-top:14px">
+                <div class="exp-section-label">Evidence</div>
                 <ul class="rule-list" id="aiExplainEvidence"></ul>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- AI remediation recommendations -->
+        <div class="card card--wide" id="aiRecommendCard" style="display:none">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">AI Recommendations</h3>
+              <p class="card-sub">On-demand cached remediation actions to reduce this service's complexity, grounded in redacted metric evidence</p>
+            </div>
+            <button class="btn btn-secondary" id="aiRecommendBtn" type="button">Recommend Fixes</button>
+          </div>
+          <div class="card-body">
+            <div class="muted" id="aiRecommendStatus">Select a service to load AI insight state.</div>
+            <div class="muted" id="aiRecommendMeta" style="margin-top:8px;display:none"></div>
+            <div id="aiRecommendContent" style="display:none;margin-top:12px">
+              <div style="font-weight:600;color:var(--text-primary);margin-bottom:10px" id="aiRecommendHeadline"></div>
+              <ol class="rec-list" id="aiRecommendList"></ol>
             </div>
           </div>
         </div>
@@ -247,6 +272,155 @@
               </thead>
               <tbody id="servicesTableBody"></tbody>
             </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ─── Settings View ─── -->
+      <div class="view" id="settingsView" style="display:none">
+        <div class="section-header">
+          <h2 class="section-title">Settings</h2>
+          <p class="section-sub">Configure AI insights, analysis, and anomaly detection. Changes are saved to the OCM database and apply without a restart.</p>
+        </div>
+
+        <div class="settings-status" id="settingsBanner" style="display:none"></div>
+
+        <!-- AI -->
+        <div class="card card--wide">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">AI Insights</h3>
+              <p class="card-sub">Provider, credentials, and which model serves each feature</p>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="form-grid">
+              <div class="field">
+                <label class="field-label" for="setAIProvider">Provider</label>
+                <select id="setAIProvider" class="select select--full">
+                  <option value="off">Off — no AI insights</option>
+                  <option value="openrouter">OpenRouter</option>
+                </select>
+                <p class="field-hint">Turning this off hides the Explain and Recommend cards.</p>
+              </div>
+              <div class="field">
+                <label class="field-label">API key</label>
+                <div class="key-status" id="setKeyStatus">
+                  <span class="status-dot" id="setKeyDot"></span>
+                  <span id="setKeyText">Checking...</span>
+                </div>
+                <p class="field-hint">Read from the <code>OPENROUTER_API_KEY</code> environment variable. It is never stored in the database or sent to this page.</p>
+              </div>
+            </div>
+
+            <div class="form-grid" id="setAIFields">
+              <div class="field">
+                <label class="field-label" for="setAIBaseURL">Base URL</label>
+                <input id="setAIBaseURL" class="input" type="text" placeholder="https://openrouter.ai/api/v1" />
+                <p class="field-hint">Point at a proxy or compatible gateway.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setAIDefaultModel">Default model</label>
+                <input id="setAIDefaultModel" class="input" type="text" list="modelOptions" placeholder="meta-llama/llama-3.3-70b-instruct" />
+                <p class="field-hint" id="setModelHint">Used by any feature set to “Use default”.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setAITemperature">Temperature <span class="field-value" id="setAITemperatureValue">0.2</span></label>
+                <input id="setAITemperature" class="range" type="range" min="0" max="2" step="0.05" />
+                <p class="field-hint">Lower is more deterministic. Insights are strict JSON, so low values are safest.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setAITimeout">Request timeout (seconds)</label>
+                <input id="setAITimeout" class="input" type="number" min="5" max="300" step="1" />
+                <p class="field-hint">Between 5 and 300 seconds.</p>
+              </div>
+            </div>
+
+            <div class="subsection" id="setFeatureModelsSection">
+              <div class="subsection-header">
+                <h4 class="subsection-title">Model per feature</h4>
+                <p class="subsection-sub">Give each feature its own model — for example a cheap fast model for explanations and a stronger one for remediation. Each model's output is cached separately.</p>
+              </div>
+              <div id="setFeatureModels" class="feature-models"></div>
+            </div>
+            <datalist id="modelOptions"></datalist>
+          </div>
+        </div>
+
+        <!-- Analysis -->
+        <div class="card card--wide">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Analysis</h3>
+              <p class="card-sub">How the metric pipeline scans the repository — applies on the next Refresh</p>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="form-grid">
+              <div class="field">
+                <label class="field-label" for="setServiceKey">Service identity strategy</label>
+                <select id="setServiceKey" class="select select--full">
+                  <option value="dir">Directory — one service per directory</option>
+                  <option value="manifest">Manifest — identity from manifest metadata</option>
+                </select>
+                <p class="field-hint">Changing this re-keys services on the next run.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setCVWindow">Change Volatility window (days)</label>
+                <input id="setCVWindow" class="input" type="number" min="1" max="3650" step="1" />
+                <p class="field-hint">Git lookback for the CV metric. Between 1 and 3650.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Detection -->
+        <div class="card card--wide">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">Anomaly Detection</h3>
+              <p class="card-sub">Thresholds for cohort outliers and trend alerts on the overview</p>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="form-grid">
+              <div class="field">
+                <label class="field-label" for="setOutlierZ">Outlier z-score</label>
+                <input id="setOutlierZ" class="input" type="number" min="0.5" max="20" step="0.1" />
+                <p class="field-hint">Robust z above which a service is flagged against its cohort. Lower flags more.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setTrendZ">Trend alert z-score</label>
+                <input id="setTrendZ" class="input" type="number" min="0.5" max="20" step="0.1" />
+                <p class="field-hint">Robust z above which a service's latest OCM is flagged against its own history.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setTrendBaselineK">Trend baseline points</label>
+                <input id="setTrendBaselineK" class="input" type="number" min="2" max="200" step="1" />
+                <p class="field-hint">Prior runs forming the rolling baseline.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setTrendMinPoints">Trend minimum points</label>
+                <input id="setTrendMinPoints" class="input" type="number" min="2" max="200" step="1" />
+                <p class="field-hint">Runs required before a service is eligible for alerting.</p>
+              </div>
+              <div class="field">
+                <label class="field-label" for="setMoversLimit">Biggest movers shown</label>
+                <input id="setMoversLimit" class="input" type="number" min="1" max="100" step="1" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="setAlertsLimit">Trend alerts shown</label>
+                <input id="setAlertsLimit" class="input" type="number" min="1" max="100" step="1" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-actions">
+          <button class="btn btn-secondary" id="settingsResetBtn" type="button">Restore defaults</button>
+          <div class="settings-actions-right">
+            <span class="muted" id="settingsDirty" style="display:none">Unsaved changes</span>
+            <button class="btn btn-primary" id="settingsSaveBtn" type="button">Save settings</button>
           </div>
         </div>
       </div>
