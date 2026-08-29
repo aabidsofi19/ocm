@@ -1,0 +1,92 @@
+OCM (Operational Complexity Meter) — Project Summary
+=====================================================
+
+WHAT IT IS
+----------
+OCM is a Go-based tool that scans Kubernetes YAML repositories, computes
+operational complexity metrics for each service, stores the results in a
+local SQLite database, and serves a web dashboard for exploring them.
+
+CORE METRICS
+------------
+- CSA  (Configuration Surface Area)  - count of configurable knobs
+- DD   (Dependency Depth)            - longest dependency chain
+- DB   (Dependency Breadth)          - total direct dependencies (in + out)
+- CV   (Change Volatility)           - config commits within a time window
+- FE   (Failure Exposure)            - externally exposed endpoints
+- CDR  (Configuration Drift Risk)    - env-specific config overrides
+
+These are combined into a single composite OCM score (0-1) via a weighted
+sum of normalized metric values.
+
+HOW IT RUNS
+-----------
+    go run ./cmd/ocm --repo /path/to/repo --db ocm.sqlite --port 8080
+
+Flags configure the target repo, DB file, HTTP host/port, service-identity
+strategy (dir|manifest), the CV lookback window, and optional AI support
+(off|openrouter). Settings seeded via flags apply only on first run; after
+that, runtime values stored in the dashboard's Settings page take over.
+
+The dashboard (served over HTTP) lets users:
+- View/adjust Settings (AI provider/model, analysis strategy, CV window,
+  anomaly-detection thresholds) without restarting.
+- Trigger a Refresh to re-run analysis.
+- Inspect per-service metrics and drill into AI-generated insights.
+
+AI-POWERED INSIGHTS (OPTIONAL)
+-------------------------------
+When enabled via an OpenRouter API key (read from environment only, never
+stored/exposed), OCM offers two cached, on-demand insight types per
+service, built from a redacted metric/evidence payload (no raw manifests
+sent to the model):
+- "Explain This Score" (kind=explain)   - structured explanation of drivers
+- "Recommend Fixes" (kind=recommend)    - prioritized remediation steps
+  referencing real Kubernetes constructs, expected metric impact, and a
+  built-in per-metric remediation playbook.
+
+Each insight kind can use a different model and is content-addressed in
+SQLite by (service, run, kind, model, promptVersion, inputHash), so model
+or prompt changes invalidate only the affected cache entries.
+
+KEY API ENDPOINTS
+------------------
+- GET  /api/services/{id}/insights?kind=explain|recommend
+- POST /api/services/{id}/insights:generate?kind=explain|recommend
+- GET  /api/settings            PUT /api/settings
+- GET  /api/settings/models
+- GET  /api/settings/defaults
+
+PROJECT STRUCTURE
+------------------
+- cmd/ocm/            - main entrypoint (CLI flags, server bootstrap)
+- internal/parser/     - Kubernetes YAML parsing & normalization
+- internal/pipeline/   - orchestrates scanning -> metrics -> scoring flow
+- internal/model/      - core data model/types for services & metrics
+- internal/gitlog/     - git history analysis (for Change Volatility)
+- internal/storage/    - SQLite persistence layer
+- internal/settings/   - runtime settings management
+- internal/ai/         - OpenRouter-backed insight generation
+- internal/api/        - HTTP API handlers
+- internal/dashboard/  - web dashboard (frontend assets/serving)
+- specs/               - design specs (data sources, parser, metric
+                          engine, scoring, persistence, API, dashboard)
+- docs/IMPLEMENTATION.md - implementation notes
+- testdata/            - fixtures used by Go tests
+
+TECH STACK
+----------
+- Language: Go 1.22
+- Storage: SQLite (via modernc.org/sqlite, pure-Go driver)
+- Config: .env loading via joho/godotenv
+- Frontend tooling: Node/Puppeteer present in package.json (likely used
+  for dashboard rendering/testing or PDF/report generation)
+- Testing: standard Go tests (8 *_test.go files across 18 Go source files
+  in internal/)
+
+DOCUMENTATION
+--------------
+- README.md            - usage, flags, settings, AI features, API summary
+- specs/                - phased design specs (00-overview through
+                          70-visualization-dashboard)
+- docs/IMPLEMENTATION.md - implementation notes
