@@ -5,7 +5,7 @@
 > Study/Capstone Project
 > **Project Title:** Operational Complexity Meter (OCM)
 > **Author:** Aabid Ali Sofi (2023EBCS041)
-> **Advisor:** Preethy P Johny
+> **Advisor:** Dr Vasavi
 
 OCM is a self-contained Go tool that scans a repository of Kubernetes
 deployment artifacts, computes a set of operational complexity metrics for
@@ -233,4 +233,4 @@ multi-run trend comparisons.
 ## Author & Acknowledgements
 
 Developed by **Aabid Ali Sofi** (2023EBCS041) as a study/capstone project,
-under the supervision of **Preethy P Johny**.
+under the supervision of **Dr Vasavi*.
