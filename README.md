@@ -268,3 +268,7 @@ multi-run trend comparisons.
 
 Developed by **Aabid Ali Sofi** (2023EBCS041) as a study/capstone project,
 under the supervision of **Dr Vasavi*.
+
+## License
+
+Released under the [MIT License](LICENSE).
