@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net"
 	"regexp"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -40,6 +42,20 @@ type K8sDocFacts struct {
 	// FE (Failure Exposure) facts: exposed endpoints and external integrations.
 	ExposedEndpoints int
 	FEEvidence       []EvidenceItem
+	// ConfigMapData holds the data of a ConfigMap document (nil otherwise).
+	ConfigMapData map[string]string
+	// ConfigMapRefs lists the ConfigMaps whose entries reach a container's
+	// environment. They are resolved once the whole repository has been read.
+	ConfigMapRefs []ConfigMapRef
+}
+
+// ConfigMapRef is a container's reference to a ConfigMap, through either
+// envFrom.configMapRef (all keys) or env.valueFrom.configMapKeyRef (one key).
+type ConfigMapRef struct {
+	Name    string
+	Key     string // "" means every key
+	EnvName string // variable name for a single-key reference
+	Prefix  string // envFrom prefix
 }
 
 type EvidenceItem struct {
@@ -75,7 +91,7 @@ func ParseK8sYAMLForFacts(doc []byte, sourcePath string) ([]K8sDocFacts, error) 
 		// heuristic configurable parameters: count keys in spec top-level
 		if spec, ok := getMap(m, "spec"); ok {
 			facts.CSA += len(spec)
-			for k := range spec {
+			for _, k := range sortedKeys(spec) {
 				facts.Evidence = append(facts.Evidence, EvidenceItem{
 					Component:    "spec_key",
 					Key:          k,
@@ -98,8 +114,18 @@ func ParseK8sYAMLForFacts(doc []byte, sourcePath string) ([]K8sDocFacts, error) 
 			})
 		}
 
+		if facts.ManifestKind == "ConfigMap" {
+			if data, ok := getMap(m, "data"); ok {
+				facts.ConfigMapData = map[string]string{}
+				for k := range data {
+					facts.ConfigMapData[k] = getString(data, k)
+				}
+			}
+		}
+
 		containers := getContainers(m)
 		for _, c := range containers {
+			facts.ConfigMapRefs = append(facts.ConfigMapRefs, configMapRefs(c)...)
 			// env vars
 			if env, ok := c["env"].([]any); ok {
 				facts.CSA += len(env)
@@ -165,8 +191,8 @@ func ParseK8sYAMLForFacts(doc []byte, sourcePath string) ([]K8sDocFacts, error) 
 		//   2. Ingress kind → 1 exposed endpoint per rule/path.
 		//   3. Service kind with type ExternalName → 1 external integration.
 		//   4. Container ports with hostPort set → 1 exposed endpoint each.
-		//   5. Env vars referencing external URLs (http(s)://) that do NOT point
-		//      to internal .svc.cluster.local → 1 external integration each.
+		//   5. Env vars holding http(s):// URLs whose host is neither in-cluster
+		//      nor loopback → 1 external integration each.
 		extractFE(m, &facts, sourcePath)
 
 		facts.Dependencies = dedupe(facts.Dependencies)
@@ -219,7 +245,8 @@ func extractContainersFromPodSpec(spec map[string]any) []map[string]any {
 
 func leafPaths(m map[string]any, prefix string) []string {
 	var out []string
-	for k, v := range m {
+	for _, k := range sortedKeys(m) {
+		v := m[k]
 		p := k
 		if prefix != "" {
 			p = prefix + "." + k
@@ -230,6 +257,16 @@ func leafPaths(m map[string]any, prefix string) []string {
 		}
 		out = append(out, p)
 	}
+	return out
+}
+
+// sortedKeys gives map iteration a fixed order so evidence is reproducible.
+func sortedKeys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -299,6 +336,48 @@ func dedupe(in []string) []string {
 	return out
 }
 
+// configMapRefs lists the ConfigMap references in a container's environment.
+func configMapRefs(c map[string]any) []ConfigMapRef {
+	var out []ConfigMapRef
+	for _, e := range getSlice(c, "envFrom") {
+		em, _ := e.(map[string]any)
+		if name := getString(em, "configMapRef", "name"); name != "" {
+			out = append(out, ConfigMapRef{Name: name, Prefix: getString(em, "prefix")})
+		}
+	}
+	for _, e := range getSlice(c, "env") {
+		em, _ := e.(map[string]any)
+		name := getString(em, "valueFrom", "configMapKeyRef", "name")
+		key := getString(em, "valueFrom", "configMapKeyRef", "key")
+		if name != "" && key != "" {
+			out = append(out, ConfigMapRef{Name: name, Key: key, EnvName: getString(em, "name")})
+		}
+	}
+	return out
+}
+
+// Resolve returns the environment variables the reference injects, given the
+// ConfigMap's data.
+func (r ConfigMapRef) Resolve(data map[string]string) map[string]string {
+	if r.Key != "" {
+		if v, ok := data[r.Key]; ok {
+			return map[string]string{r.EnvName: v}
+		}
+		return nil
+	}
+	out := make(map[string]string, len(data))
+	for k, v := range data {
+		out[r.Prefix+k] = v
+	}
+	return out
+}
+
+// DependencyFromEnv returns the in-cluster service an environment variable
+// refers to, or "".
+func DependencyFromEnv(name, value string) string {
+	return extractDep(strings.ToUpper(name), value)
+}
+
 // extractDep returns a dependency service name if the given env var (key+value)
 // looks like a reference to another Kubernetes service. Returns "" if no
 // dependency is detected.
@@ -343,30 +422,77 @@ func extractDep(envKey, envVal string) string {
 	return ""
 }
 
+// normalizeServiceName returns the in-cluster service name referenced by v, or
+// "" if v does not reference one (external host, loopback, port, path, ...).
 func normalizeServiceName(v string) string {
-	v = strings.TrimSpace(v)
-	v = strings.TrimPrefix(v, "http://")
-	v = strings.TrimPrefix(v, "https://")
-	if v == "" {
+	host, class := classifyHost(v)
+	if class != hostInCluster {
 		return ""
-	}
-	// host:port -> host
-	if i := strings.IndexByte(v, ':'); i >= 0 {
-		v = v[:i]
 	}
 	// foo.bar.svc.cluster.local -> foo
-	if i := strings.IndexByte(v, '.'); i >= 0 {
+	if i := strings.IndexByte(host, '.'); i >= 0 {
+		host = host[:i]
+	}
+	return host
+}
+
+type hostClass int
+
+const (
+	hostNone      hostClass = iota // no host reference: empty, numeric, path, boolean
+	hostLoopback                   // localhost, 127.0.0.0/8, 0.0.0.0, ::1
+	hostInCluster                  // single DNS label, or a *.svc[.cluster-domain] name
+	hostExternal                   // any other multi-label DNS name or IP address
+)
+
+// dnsNameRe matches a lowercase DNS name of one or more labels.
+var dnsNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
+
+// classifyHost extracts the host from a bare host, host:port or URL (any
+// scheme, including nested ones such as jdbc:postgresql://) and classifies it.
+//
+// Public multi-label names must not be shortened to their first label:
+// "https://api.stripe.com" is an external integration, not a dependency on an
+// in-cluster service called "api". The two-label form "service.namespace" is
+// indistinguishable from a public domain without cluster state and is treated
+// as external.
+func classifyHost(v string) (string, hostClass) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if i := strings.Index(v, "://"); i >= 0 {
+		v = v[i+3:]
+	}
+	if i := strings.IndexAny(v, "/?#"); i >= 0 {
 		v = v[:i]
 	}
-	// Reject purely numeric results (e.g. port numbers like "5432").
-	if isNumeric(v) {
-		return ""
+	if i := strings.LastIndexByte(v, '@'); i >= 0 { // user:pass@host
+		v = v[i+1:]
 	}
-	// Reject localhost — it's a self-reference, not a cross-service dependency.
-	if v == "localhost" || v == "127" {
-		return ""
+	if strings.HasPrefix(v, "[") { // [ipv6]:port
+		v = strings.TrimPrefix(v, "[")
+		if i := strings.IndexByte(v, ']'); i >= 0 {
+			v = v[:i]
+		}
+	} else if strings.Count(v, ":") == 1 {
+		v = v[:strings.IndexByte(v, ':')]
 	}
-	return v
+	v = strings.TrimSuffix(v, ".")
+
+	if ip := net.ParseIP(v); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			return v, hostLoopback
+		}
+		return v, hostExternal
+	}
+	if v == "localhost" {
+		return v, hostLoopback
+	}
+	if v == "" || isNumeric(v) || v == "true" || v == "false" || !dnsNameRe.MatchString(v) {
+		return "", hostNone
+	}
+	if !strings.Contains(v, ".") || strings.HasSuffix(v, ".svc") || strings.Contains(v, ".svc.") {
+		return v, hostInCluster
+	}
+	return v, hostExternal
 }
 
 // isNumeric returns true if s consists entirely of ASCII digits.
@@ -390,8 +516,9 @@ func isNumeric(s string) bool {
 //  2. Kind=Ingress → each rule/path counts as 1 exposed endpoint.
 //  3. Kind=Service, type=ExternalName → 1 external integration (the externalName target).
 //  4. Container hostPort → 1 exposed endpoint each.
-//  5. Container env var whose value starts with http:// or https:// and does NOT
-//     contain ".svc.cluster.local" → 1 external integration.
+//  5. Container env var whose value is an http(s):// URL with an external host
+//     (see classifyHost; in-cluster and loopback hosts do not count) → 1
+//     external integration.
 func extractFE(m map[string]any, facts *K8sDocFacts, sourcePath string) {
 	kind := strings.ToLower(getString(m, "kind"))
 
@@ -530,8 +657,7 @@ func extractFE(m map[string]any, facts *K8sDocFacts, sourcePath string) {
 				if val == "" {
 					continue
 				}
-				if (strings.HasPrefix(val, "http://") || strings.HasPrefix(val, "https://")) &&
-					!strings.Contains(val, ".svc.cluster.local") {
+				if isExternalURL(val) {
 					facts.ExposedEndpoints++
 					facts.FEEvidence = append(facts.FEEvidence, EvidenceItem{
 						Component:    "external_url",
@@ -545,6 +671,15 @@ func extractFE(m map[string]any, facts *K8sDocFacts, sourcePath string) {
 			}
 		}
 	}
+}
+
+// isExternalURL reports whether v is an http(s) URL with an external host.
+func isExternalURL(v string) bool {
+	if !strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://") {
+		return false
+	}
+	_, class := classifyHost(v)
+	return class == hostExternal
 }
 
 // getSlice navigates nested map keys and returns the final value as []any.

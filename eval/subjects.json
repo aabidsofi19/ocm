@@ -1,0 +1,70 @@
+{
+  "cvDays": 90,
+  "subjects": [
+    {
+      "name": "online-boutique",
+      "url": "https://github.com/GoogleCloudPlatform/microservices-demo",
+      "path": "kubernetes-manifests",
+      "strategy": "manifest",
+      "history": true,
+      "commit": "097f332bca595d1fa12c1550cf993467bbf5dab3"
+    },
+    {
+      "name": "bank-of-anthos",
+      "url": "https://github.com/GoogleCloudPlatform/bank-of-anthos",
+      "path": "kubernetes-manifests",
+      "strategy": "manifest",
+      "history": true,
+      "commit": "f9ae0bf6e63dec647fda4fc8ea0d1e28d3c9bf99"
+    },
+    {
+      "name": "sock-shop",
+      "url": "https://github.com/microservices-demo/microservices-demo",
+      "path": "deploy/kubernetes/manifests",
+      "strategy": "manifest",
+      "history": true,
+      "commit": "9dff06fae4981921caec6a62393a6ebfce4b3e3f"
+    },
+    {
+      "name": "hotel-reservation",
+      "url": "https://github.com/delimitrou/DeathStarBench",
+      "path": "hotelReservation/kubernetes",
+      "strategy": "dir",
+      "history": true,
+      "commit": "6ecb09706140f8730b5385c08f1386c654c3c526"
+    },
+    {
+      "name": "aks-store",
+      "url": "https://github.com/Azure-Samples/aks-store-demo",
+      "path": "kustomize/base",
+      "strategy": "manifest",
+      "history": true,
+      "commit": "1d61b202d1e6dc9a78389c15e4bb9d529e5499d3"
+    },
+    {
+      "name": "teastore",
+      "url": "https://github.com/DescartesResearch/TeaStore",
+      "split": [
+        "examples/kubernetes/teastore-clusterip.yaml"
+      ],
+      "strategy": "manifest",
+      "commit": "34b37f7e7be433ce72d5f9455e66922a13116749"
+    },
+    {
+      "name": "train-ticket",
+      "url": "https://github.com/FudanSELab/train-ticket",
+      "split": [
+        "deployment/kubernetes-manifests/quickstart-k8s/yamls/deploy.yaml.sample",
+        "deployment/kubernetes-manifests/quickstart-k8s/yamls/svc.yaml"
+      ],
+      "sources": [
+        "/ts-*/src/main/**/*.java",
+        "/ts-*/*.py",
+        "/ts-*/nginx.conf",
+        "/ts-gateway-service/src/main/resources/application.yml"
+      ],
+      "strategy": "manifest",
+      "commit": "313886e99befb94be6cd45f085c98e0019f59829"
+    }
+  ]
+}

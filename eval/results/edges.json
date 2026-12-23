@@ -1,0 +1,369 @@
+{
+ "online-boutique": {
+  "frontend": [
+   "productcatalogservice",
+   "currencyservice",
+   "cartservice",
+   "recommendationservice",
+   "checkoutservice",
+   "shippingservice",
+   "adservice"
+  ],
+  "checkoutservice": [
+   "shippingservice",
+   "productcatalogservice",
+   "cartservice",
+   "currencyservice",
+   "emailservice",
+   "paymentservice"
+  ],
+  "recommendationservice": [
+   "productcatalogservice"
+  ],
+  "loadgenerator": [
+   "frontend"
+  ]
+ },
+ "bank-of-anthos": {
+  "frontend": [
+   "ledgerwriter",
+   "userservice",
+   "balancereader",
+   "transactionhistory",
+   "contacts"
+  ],
+  "ledgerwriter": [
+   "balancereader",
+   "ledger-db"
+  ],
+  "balancereader": [
+   "ledger-db"
+  ],
+  "transactionhistory": [
+   "ledger-db"
+  ],
+  "userservice": [
+   "accounts-db"
+  ],
+  "contacts": [
+   "accounts-db"
+  ],
+  "loadgenerator": [
+   "frontend"
+  ]
+ },
+ "sock-shop": {
+  "front-end": [
+   "catalogue",
+   "carts",
+   "orders",
+   "user",
+   "session-db"
+  ],
+  "orders": [
+   "orders-db",
+   "payment",
+   "shipping",
+   "user",
+   "carts"
+  ],
+  "carts": [
+   "carts-db"
+  ],
+  "catalogue": [
+   "catalogue-db"
+  ],
+  "user": [
+   "user-db"
+  ],
+  "shipping": [
+   "rabbitmq"
+  ],
+  "queue-master": [
+   "rabbitmq"
+  ]
+ },
+ "hotel-reservation": {
+  "frontend": [
+   "search",
+   "profile",
+   "reccomend",
+   "user",
+   "reserve",
+   "consul",
+   "jaeger"
+  ],
+  "search": [
+   "geo",
+   "rate",
+   "consul",
+   "jaeger"
+  ],
+  "geo": [
+   "consul",
+   "jaeger"
+  ],
+  "rate": [
+   "consul",
+   "jaeger"
+  ],
+  "profile": [
+   "consul",
+   "jaeger"
+  ],
+  "reccomend": [
+   "consul",
+   "jaeger"
+  ],
+  "reserve": [
+   "consul",
+   "jaeger"
+  ],
+  "user": [
+   "consul",
+   "jaeger"
+  ]
+ },
+ "aks-store": {
+  "makeline-service": [
+   "rabbitmq",
+   "documentdb"
+  ],
+  "order-service": [
+   "rabbitmq"
+  ],
+  "store-front": [
+   "order-service",
+   "product-service"
+  ],
+  "store-admin": [
+   "makeline-service",
+   "order-service",
+   "product-service"
+  ],
+  "virtual-customer": [
+   "order-service"
+  ],
+  "virtual-worker": [
+   "makeline-service"
+  ]
+ },
+ "teastore": {
+  "teastore-persistence": [
+   "teastore-db",
+   "teastore-registry"
+  ],
+  "teastore-auth": [
+   "teastore-persistence",
+   "teastore-registry"
+  ],
+  "teastore-image": [
+   "teastore-persistence",
+   "teastore-registry"
+  ],
+  "teastore-recommender": [
+   "teastore-persistence",
+   "teastore-registry"
+  ],
+  "teastore-webui": [
+   "teastore-auth",
+   "teastore-image",
+   "teastore-persistence",
+   "teastore-recommender",
+   "teastore-registry"
+  ]
+ },
+ "train-ticket": {
+  "ts-wait-order-service": [
+   "ts-preserve-service"
+  ],
+  "ts-user-service": [
+   "ts-auth-service"
+  ],
+  "ts-travel2-service": [
+   "ts-basic-service",
+   "ts-route-service",
+   "ts-seat-service",
+   "ts-train-service"
+  ],
+  "ts-travel-service": [
+   "ts-basic-service",
+   "ts-route-service",
+   "ts-seat-service",
+   "ts-train-service"
+  ],
+  "ts-travel-plan-service": [
+   "ts-route-plan-service",
+   "ts-seat-service",
+   "ts-train-service",
+   "ts-travel-service",
+   "ts-travel2-service"
+  ],
+  "ts-security-service": [
+   "ts-order-other-service",
+   "ts-order-service"
+  ],
+  "ts-seat-service": [
+   "ts-config-service",
+   "ts-order-other-service",
+   "ts-order-service"
+  ],
+  "ts-route-plan-service": [
+   "ts-route-service",
+   "ts-travel-service",
+   "ts-travel2-service"
+  ],
+  "ts-rebook-service": [
+   "ts-inside-payment-service",
+   "ts-order-other-service",
+   "ts-order-service",
+   "ts-route-service",
+   "ts-seat-service",
+   "ts-train-service",
+   "ts-travel-service",
+   "ts-travel2-service"
+  ],
+  "ts-preserve-service": [
+   "ts-assurance-service",
+   "ts-basic-service",
+   "ts-consign-service",
+   "ts-contacts-service",
+   "ts-food-service",
+   "ts-order-service",
+   "ts-seat-service",
+   "ts-security-service",
+   "ts-station-service",
+   "ts-travel-service",
+   "ts-user-service"
+  ],
+  "ts-preserve-other-service": [
+   "ts-assurance-service",
+   "ts-basic-service",
+   "ts-consign-service",
+   "ts-contacts-service",
+   "ts-food-service",
+   "ts-order-other-service",
+   "ts-seat-service",
+   "ts-security-service",
+   "ts-station-service",
+   "ts-travel2-service",
+   "ts-user-service"
+  ],
+  "ts-order-service": [
+   "ts-station-service"
+  ],
+  "ts-order-other-service": [
+   "ts-station-service"
+  ],
+  "ts-inside-payment-service": [
+   "ts-order-other-service",
+   "ts-order-service",
+   "ts-payment-service"
+  ],
+  "ts-food-service": [
+   "ts-station-food-service",
+   "ts-train-food-service",
+   "ts-travel-service"
+  ],
+  "ts-food-delivery-service": [
+   "ts-station-food-service"
+  ],
+  "ts-execute-service": [
+   "ts-order-other-service",
+   "ts-order-service"
+  ],
+  "ts-consign-service": [
+   "ts-consign-mysql",
+   "ts-consign-price-service"
+  ],
+  "ts-cancel-service": [
+   "ts-inside-payment-service",
+   "ts-notification-service",
+   "ts-order-other-service",
+   "ts-order-service",
+   "ts-user-service"
+  ],
+  "ts-basic-service": [
+   "ts-price-service",
+   "ts-route-service",
+   "ts-station-service",
+   "ts-train-service"
+  ],
+  "ts-auth-service": [
+   "ts-verification-code-service"
+  ],
+  "ts-admin-user-service": [
+   "ts-user-service"
+  ],
+  "ts-admin-travel-service": [
+   "ts-route-service",
+   "ts-station-service",
+   "ts-train-service",
+   "ts-travel-service",
+   "ts-travel2-service"
+  ],
+  "ts-admin-route-service": [
+   "ts-route-service",
+   "ts-station-service"
+  ],
+  "ts-admin-order-service": [
+   "ts-order-other-service",
+   "ts-order-service"
+  ],
+  "ts-admin-basic-info-service": [
+   "ts-config-service",
+   "ts-contacts-service",
+   "ts-price-service",
+   "ts-station-service",
+   "ts-train-service"
+  ],
+  "ts-voucher-service": [
+   "ts-order-other-service",
+   "ts-order-service",
+   "ts-voucher-mysql"
+  ],
+  "ts-ui-dashboard": [
+   "ts-gateway-service"
+  ],
+  "ts-gateway-service": [
+   "ts-admin-basic-info-service",
+   "ts-admin-order-service",
+   "ts-admin-route-service",
+   "ts-admin-travel-service",
+   "ts-admin-user-service",
+   "ts-assurance-service",
+   "ts-auth-service",
+   "ts-avatar-service",
+   "ts-basic-service",
+   "ts-cancel-service",
+   "ts-config-service",
+   "ts-consign-price-service",
+   "ts-consign-service",
+   "ts-contacts-service",
+   "ts-execute-service",
+   "ts-food-service",
+   "ts-inside-payment-service",
+   "ts-notification-service",
+   "ts-order-other-service",
+   "ts-order-service",
+   "ts-payment-service",
+   "ts-preserve-other-service",
+   "ts-preserve-service",
+   "ts-price-service",
+   "ts-rebook-service",
+   "ts-route-plan-service",
+   "ts-route-service",
+   "ts-seat-service",
+   "ts-security-service",
+   "ts-station-food-service",
+   "ts-station-service",
+   "ts-train-food-service",
+   "ts-train-service",
+   "ts-travel-plan-service",
+   "ts-travel-service",
+   "ts-travel2-service",
+   "ts-user-service",
+   "ts-verification-code-service"
+  ]
+ }
+}

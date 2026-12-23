@@ -195,6 +195,40 @@ Unit tests cover, among other things, deterministic Dependency Depth
 computation on cyclic graphs (via SCC condensation) and normalization edge
 cases (`max == min`). See `internal/pipeline/pipeline_test.go`.
 
+## Evaluation
+
+`eval/` reproduces the evaluation in the research paper: dependency-extraction
+accuracy on seven open-source systems, controlled manifest edits, ranking
+robustness, and historical snapshots. It needs git, network access, and Python.
+
+```bash
+python3 -m venv /tmp/ocm-venv && /tmp/ocm-venv/bin/pip install -r eval/requirements.txt
+W=/tmp/ocm-eval
+python3 eval/prepare.py $W                       # fetch pinned repositories
+go build -o $W/run ./eval/run
+$W/run < $W/jobs.json > $W/results.json
+$W/run < $W/history.json > $W/history_results.json
+/tmp/ocm-venv/bin/python eval/analyze.py $W $W/run   # writes $W/summary.json
+```
+
+The paper also compares against the extractor as it was before the evaluation
+(commit `b3b1ee2`), which `eval/figures.py` needs:
+
+```bash
+git worktree add $W/original b3b1ee2 && cp -r eval $W/original/
+(cd $W/original && go build -o ../run-original ./eval/run)
+$W/run-original < $W/jobs.json > $W/original.json
+/tmp/ocm-venv/bin/python eval/analyze.py $W $W/run $W/original.json original
+/tmp/ocm-venv/bin/python eval/figures.py $W $W/figures
+```
+
+Published outputs are in `eval/results/`:
+
+- `metrics.csv`: all metric values and scores, for both extractor versions
+- `edges.json`: true dependency edges; `edge-evidence.csv` links each
+  hand-collected edge to its source line (regenerate with `eval/check_edges.py $W`)
+- `summary.json`: every statistic reported in the paper
+
 ## Screenshots & Demo
 
 Dashboard screenshots and recorded demo walkthroughs (PoC and Phase 3) are

@@ -474,3 +474,62 @@ spec:
 		t.Fatalf("expected [grafana prometheus], got %v", deps)
 	}
 }
+
+func TestClassifyHost(t *testing.T) {
+	cases := []struct {
+		in    string
+		name  string
+		class hostClass
+	}{
+		{"http://payment:8080/v1", "payment", hostInCluster},
+		{"user-db:27017", "user-db", hostInCluster},
+		{"http://fraud.risk.svc.cluster.local:8080", "fraud", hostInCluster},
+		{"fraud.risk.svc", "fraud", hostInCluster},
+		{"mongodb://user:pw@user-db:27017/users", "user-db", hostInCluster},
+		{"jdbc:postgresql://ledger-db:5432/postgresdb", "ledger-db", hostInCluster},
+		{"https://api.stripe.com/v1", "", hostExternal},
+		{"db.us-east-1.rds.amazonaws.com", "", hostExternal},
+		{"http://10.0.0.7:9000", "", hostExternal},
+		{"http://localhost:3000", "", hostLoopback},
+		{"127.0.0.1:80", "", hostLoopback},
+		{"[::1]:80", "", hostLoopback},
+		{"5432", "", hostNone},
+		{"true", "", hostNone},
+		{"/var/lib/data", "", hostNone},
+		{"", "", hostNone},
+	}
+	for _, c := range cases {
+		if _, got := classifyHost(c.in); got != c.class {
+			t.Errorf("classifyHost(%q) = %v, want %v", c.in, got, c.class)
+		}
+		if got := normalizeServiceName(c.in); got != c.name {
+			t.Errorf("normalizeServiceName(%q) = %q, want %q", c.in, got, c.name)
+		}
+	}
+}
+
+func TestParseFE_InClusterURLNotExternal(t *testing.T) {
+	yaml := `
+kind: Deployment
+metadata: {name: api}
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - {name: PAYMENT_SERVICE_ENDPOINT, value: "http://payment:8080/v1"}
+            - {name: CORS_ORIGINS, value: "http://localhost:3000"}
+            - {name: STRIPE_API_URL, value: "https://api.stripe.com/v1"}
+`
+	facts, err := ParseK8sYAMLForFacts([]byte(yaml), "deploy.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := facts[0].ExposedEndpoints; got != 1 {
+		t.Errorf("FE = %d, want 1 (only Stripe is external)", got)
+	}
+	if got := facts[0].Dependencies; len(got) != 1 || got[0] != "payment" {
+		t.Errorf("dependencies = %v, want [payment]", got)
+	}
+}
