@@ -1,9 +1,12 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,4 +320,91 @@ func TestAllMetricsInComposite(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPipeline_ReproducibleIncludingEvidence(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var first []byte
+	for i := 0; i < 20; i++ {
+		res, err := New(Options{RepoPath: "../../testdata/online-store", Now: func() time.Time { return now }}).Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == nil {
+			first = b
+		} else if !bytes.Equal(first, b) {
+			t.Fatalf("run %d differs from run 0", i)
+		}
+	}
+}
+
+func TestPipeline_ManifestStrategyKeepsFilesSeparate(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An unnamed document must not leak into the next file's service, and the
+	// workload name must win over a preceding ConfigMap's.
+	write("a-unnamed.yaml", "kind: Kustomization\nspec: {x: 1, y: 2}\n")
+	write("b-orders.yaml", "kind: ConfigMap\nmetadata: {name: orders-config}\n---\nkind: Deployment\nmetadata: {name: orders}\nspec: {replicas: 1}\n")
+	res, err := New(Options{RepoPath: dir, ServiceKeyStrategy: "manifest"}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Services) != 1 || res.Services[0].Name != "orders" {
+		t.Fatalf("services = %+v, want only orders", res.Services)
+	}
+	if got := res.Services[0].Metrics[model.MetricCSA]; got != 2 {
+		t.Errorf("CSA = %v, want 2 (spec key + replicas)", got)
+	}
+}
+
+func TestPipeline_ResolvesConfigMapDependencies(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("frontend.yaml", `kind: Deployment
+metadata: {name: frontend}
+spec:
+  template:
+    spec:
+      containers:
+        - name: c
+          envFrom:
+            - configMapRef: {name: apis}
+          env:
+            - name: DB_HOST
+              valueFrom: {configMapKeyRef: {name: dbs, key: primary}}
+`)
+	// Sorted after the workload: resolution must not depend on file order.
+	write("z-config.yaml", `kind: ConfigMap
+metadata: {name: apis}
+data: {USERS_API_ADDR: "users:8080", LOG_LEVEL: info}
+---
+kind: ConfigMap
+metadata: {name: dbs}
+data: {primary: orders-db, unused: "other-db:5432"}
+`)
+	res, err := New(Options{RepoPath: dir, ServiceKeyStrategy: "manifest"}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range res.Services {
+		if s.Name == "frontend" {
+			if got := strings.Join(s.Dependencies, ","); got != "orders-db,users" {
+				t.Errorf("dependencies = %q, want orders-db,users", got)
+			}
+			return
+		}
+	}
+	t.Fatal("frontend not found")
 }

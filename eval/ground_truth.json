@@ -1,0 +1,205 @@
+{
+ "_comment": "Directed edges A -> B: A's code or configuration opens a connection to B, both being units of the analyzed manifests. Read from application source, not from OCM output. train-ticket is extracted by prepare.py.",
+ "online-boutique": {
+  "evidence": "src/frontend/main.go:132-139, src/checkoutservice/main.go:111-116, src/recommendationservice/recommendation_server.py:131, loadgenerator manifest",
+  "edges": {
+   "frontend": [
+    "productcatalogservice",
+    "currencyservice",
+    "cartservice",
+    "recommendationservice",
+    "checkoutservice",
+    "shippingservice",
+    "adservice"
+   ],
+   "checkoutservice": [
+    "shippingservice",
+    "productcatalogservice",
+    "cartservice",
+    "currencyservice",
+    "emailservice",
+    "paymentservice"
+   ],
+   "recommendationservice": [
+    "productcatalogservice"
+   ],
+   "loadgenerator": [
+    "frontend"
+   ]
+  }
+ },
+ "bank-of-anthos": {
+  "evidence": "src/frontend/frontend.py:793-803, LedgerWriterController.java:87, *Application.java SPRING_DATASOURCE_URL, userservice.py:325, contacts.py:220, loadgenerator manifest",
+  "edges": {
+   "frontend": [
+    "ledgerwriter",
+    "userservice",
+    "balancereader",
+    "transactionhistory",
+    "contacts"
+   ],
+   "ledgerwriter": [
+    "balancereader",
+    "ledger-db"
+   ],
+   "balancereader": [
+    "ledger-db"
+   ],
+   "transactionhistory": [
+    "ledger-db"
+   ],
+   "userservice": [
+    "accounts-db"
+   ],
+   "contacts": [
+    "accounts-db"
+   ],
+   "loadgenerator": [
+    "frontend"
+   ]
+  }
+ },
+ "sock-shop": {
+  "evidence": "microservices-demo/{front-end api/endpoints.js + config.js:16, orders OrdersConfigurationProperties.java:12-16 + OrdersController.java:62-71 + application.properties:2, carts, catalogue cmd/cataloguesvc/main.go:48, user, shipping, queue-master application.properties}",
+  "edges": {
+   "front-end": [
+    "catalogue",
+    "carts",
+    "orders",
+    "user",
+    "session-db"
+   ],
+   "orders": [
+    "orders-db",
+    "payment",
+    "shipping",
+    "user",
+    "carts"
+   ],
+   "carts": [
+    "carts-db"
+   ],
+   "catalogue": [
+    "catalogue-db"
+   ],
+   "user": [
+    "user-db"
+   ],
+   "shipping": [
+    "rabbitmq"
+   ],
+   "queue-master": [
+    "rabbitmq"
+   ]
+  },
+  "source_commits": {
+   "front-end": "52dee656f4423be041619bbb090205f912e00113",
+   "orders": "546a10c92d1ff9998c21f3849f5b95a0f14430a0",
+   "carts": "f4e80051668c6a83359c41b03a27baefa590adc8",
+   "catalogue": "925e08ee17c28b94b87160e1ae5e03da7f61cf84",
+   "user": "e1a79e77860734cacc3f64cabff1487e22a442a4",
+   "shipping": "9c0fbfa31895dd029d44d3434de93f64cd71f87b",
+   "queue-master": "7dc33721c765e5af415c9d244d84637ff2d510cd",
+   "payment": "384e33447dda5334187517dda09566c9a17fd6af"
+  }
+ },
+ "hotel-reservation": {
+  "evidence": "services/frontend/server.go:64-80, services/search/server.go:70-73, cmd/*/main.go consulAddress+jaegerAddress (units are directories, so each service includes its own MongoDB/Memcached)",
+  "edges": {
+   "frontend": [
+    "search",
+    "profile",
+    "reccomend",
+    "user",
+    "reserve",
+    "consul",
+    "jaeger"
+   ],
+   "search": [
+    "geo",
+    "rate",
+    "consul",
+    "jaeger"
+   ],
+   "geo": [
+    "consul",
+    "jaeger"
+   ],
+   "rate": [
+    "consul",
+    "jaeger"
+   ],
+   "profile": [
+    "consul",
+    "jaeger"
+   ],
+   "reccomend": [
+    "consul",
+    "jaeger"
+   ],
+   "reserve": [
+    "consul",
+    "jaeger"
+   ],
+   "user": [
+    "consul",
+    "jaeger"
+   ]
+  }
+ },
+ "aks-store": {
+  "evidence": "src/store-front/nginx.conf:31-38, src/store-admin/nginx.conf:32-103, order-service/plugins/messagequeue.js:23, makeline manifest, virtual-*/src/main.rs",
+  "edges": {
+   "makeline-service": [
+    "rabbitmq",
+    "documentdb"
+   ],
+   "order-service": [
+    "rabbitmq"
+   ],
+   "store-front": [
+    "order-service",
+    "product-service"
+   ],
+   "store-admin": [
+    "makeline-service",
+    "order-service",
+    "product-service"
+   ],
+   "virtual-customer": [
+    "order-service"
+   ],
+   "virtual-worker": [
+    "makeline-service"
+   ]
+  }
+ },
+ "teastore": {
+  "evidence": "services/*/src/main: Service.* targets of the load balancer, RegistryClient use, DB_HOST",
+  "edges": {
+   "teastore-persistence": [
+    "teastore-db",
+    "teastore-registry"
+   ],
+   "teastore-auth": [
+    "teastore-persistence",
+    "teastore-registry"
+   ],
+   "teastore-image": [
+    "teastore-persistence",
+    "teastore-registry"
+   ],
+   "teastore-recommender": [
+    "teastore-persistence",
+    "teastore-registry"
+   ],
+   "teastore-webui": [
+    "teastore-auth",
+    "teastore-image",
+    "teastore-persistence",
+    "teastore-recommender",
+    "teastore-registry"
+   ]
+  }
+ }
+}

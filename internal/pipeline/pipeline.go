@@ -57,7 +57,7 @@ func (p *Pipeline) Run(ctx context.Context) (model.AnalysisResult, error) {
 	// DD computed from extracted dependency graph; CSA from config facts.
 	dd, ddEvidence := computeDD(services)
 	db, dbEvidence := computeDB(services)
-	cdr, cdrEvidence := computeCDR(p.opts.RepoPath, services, fileToService)
+	cdr, cdrEvidence := computeCDR(services, fileToService)
 
 	// CV: Change Volatility via Git history.
 	cvWindow := p.opts.CVWindow
@@ -170,11 +170,12 @@ func (p *Pipeline) discoverAndParse() ([]model.AnalysisServiceResult, map[string
 		deps     map[string]struct{}
 		evidence map[model.MetricType][]model.EvidenceItem
 		files    []string // source file paths (relative to repo root)
-		srcs     int
-		parse    int
+		cmRefs   []parser.ConfigMapRef
 	}
 
 	byService := map[string]*svcAccum{}
+	// ConfigMaps by name; same-named maps (e.g. per overlay) are all kept.
+	configMaps := map[string][]map[string]string{}
 	maybeAdd := func(serviceName string) *svcAccum {
 		if serviceName == "" {
 			serviceName = "unknown"
@@ -237,17 +238,31 @@ func (p *Pipeline) discoverAndParse() ([]model.AnalysisServiceResult, map[string
 		}
 		relPath, _ := filepath.Rel(root, path)
 		serviceName := serviceNameFromPath(path)
-		acc := maybeAdd(serviceName)
-		acc.srcs++
-		acc.files = append(acc.files, relPath)
 		facts, perr := parser.ParseK8sYAMLForFacts(b, path)
+		if p.opts.ServiceKeyStrategy == "manifest" {
+			// Decide the owner before accumulating anything, so that one file's
+			// facts can never leak into another file's service.
+			serviceName = manifestServiceName(facts)
+			if serviceName == "" {
+				if perr != nil {
+					warnings = append(warnings, fmt.Sprintf("parse warning: %s: %v", path, perr))
+				} else {
+					warnings = append(warnings, fmt.Sprintf("skipped (no metadata.name): %s", path))
+				}
+				return nil
+			}
+		}
+		acc := maybeAdd(serviceName)
+		acc.files = append(acc.files, relPath)
 		if perr != nil {
 			warnings = append(warnings, fmt.Sprintf("parse warning: %s: %v", path, perr))
 			return nil
 		}
-		acc.parse++
-		var manSvcName string
 		for _, f := range facts {
+			if f.ConfigMapData != nil {
+				configMaps[f.ManifestName] = append(configMaps[f.ManifestName], f.ConfigMapData)
+			}
+			acc.cmRefs = append(acc.cmRefs, f.ConfigMapRefs...)
 			acc.csa += float64(f.CSA)
 			acc.fe += float64(f.ExposedEndpoints)
 			for _, dep := range f.Dependencies {
@@ -275,36 +290,26 @@ func (p *Pipeline) discoverAndParse() ([]model.AnalysisServiceResult, map[string
 					ManifestName: ev.ManifestName,
 				})
 			}
-			if manSvcName == "" && f.ManifestName != "" {
-				manSvcName = f.ManifestName
-			}
-		}
-		if p.opts.ServiceKeyStrategy == "manifest" && manSvcName != "" {
-			// Re-key into manifest-derived name.
-			if serviceName == "" || serviceName == "unknown" {
-				// nothing
-			}
-			if manSvcName != acc.name {
-				// merge into manifest key
-				macc := maybeAdd(manSvcName)
-				macc.csa += acc.csa
-				macc.fe += acc.fe
-				for dep := range acc.deps {
-					macc.deps[dep] = struct{}{}
-				}
-				for mt, evs := range acc.evidence {
-					macc.evidence[mt] = append(macc.evidence[mt], evs...)
-				}
-				macc.srcs += acc.srcs
-				macc.parse += acc.parse
-				macc.files = append(macc.files, acc.files...)
-				delete(byService, acc.name)
-			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, nil, warnings, err
+	}
+
+	// Addresses are commonly injected through ConfigMaps rather than written
+	// inline, so resolve those references for dependency inference. (CSA and FE
+	// deliberately count only what the workload's own manifest declares.)
+	for _, acc := range byService {
+		for _, ref := range acc.cmRefs {
+			for _, data := range configMaps[ref.Name] {
+				for name, value := range ref.Resolve(data) {
+					if dep := parser.DependencyFromEnv(name, value); dep != "" {
+						acc.deps[dep] = struct{}{}
+					}
+				}
+			}
+		}
 	}
 
 	var out []model.AnalysisServiceResult
@@ -328,7 +333,27 @@ func (p *Pipeline) discoverAndParse() ([]model.AnalysisServiceResult, map[string
 	if len(out) == 0 {
 		warnings = append(warnings, "no Kubernetes YAML manifests found; MVP parser currently scans *.yml/*.yaml")
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, fts, warnings, nil
+}
+
+// manifestServiceName derives a file's service name for the "manifest" strategy:
+// the first workload's metadata.name, else the first metadata.name of any kind.
+func manifestServiceName(facts []parser.K8sDocFacts) string {
+	first := ""
+	for _, f := range facts {
+		if f.ManifestName == "" {
+			continue
+		}
+		switch f.ManifestKind {
+		case "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob":
+			return f.ManifestName
+		}
+		if first == "" {
+			first = f.ManifestName
+		}
+	}
+	return first
 }
 
 func normalize(services []model.AnalysisServiceResult, metric model.MetricType) map[string]float64 {
@@ -391,7 +416,7 @@ func normalize(services []model.AnalysisServiceResult, metric model.MetricType) 
 //
 // If a service has YAML files in N environments, each unique file basename that
 // appears in more than one environment contributes (occurrences - 1) overrides.
-func computeCDR(repoPath string, services []model.AnalysisServiceResult, fileToService map[string]string) (map[string]float64, map[string][]model.EvidenceItem) {
+func computeCDR(services []model.AnalysisServiceResult, fileToService map[string]string) (map[string]float64, map[string][]model.EvidenceItem) {
 	cdr := map[string]float64{}
 	evidence := map[string][]model.EvidenceItem{}
 
@@ -417,76 +442,28 @@ func computeCDR(repoPath string, services []model.AnalysisServiceResult, fileToS
 		path     string
 	}
 
-	for _, svc := range services {
-		var envFiles []fileEnv
-
-		_ = filepath.WalkDir(repoPath, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				name := ""
-				if d != nil {
-					name = d.Name()
-				}
-				if name == ".git" || name == "node_modules" || name == "vendor" {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			ext := strings.ToLower(filepath.Ext(path))
-			if ext != ".yaml" && ext != ".yml" {
-				return nil
-			}
-			rel, err := filepath.Rel(repoPath, path)
-			if err != nil {
-				return nil
-			}
-			// Check if this file belongs to this service.
-			// Use fileToService map if available; fall back to dir heuristic.
-			owner := ""
-			if fileToService != nil {
-				owner = fileToService[rel]
-			}
-			if owner == "" {
-				parts := strings.Split(rel, string(filepath.Separator))
-				if len(parts) == 0 {
-					return nil
-				}
-				owner = parts[0]
-			}
-			if owner != svc.Name {
-				return nil
-			}
-
-			// Find environment indicator in path components.
-			detectedEnv := ""
-			pathParts := strings.Split(rel, string(filepath.Separator))
-			for _, part := range pathParts {
-				lower := strings.ToLower(part)
-				if envPatterns[lower] {
-					detectedEnv = lower
-					break
-				}
-				// Check suffix pattern: "myservice-dev" → "dev"
-				for env := range envPatterns {
-					if strings.HasSuffix(lower, "-"+env) || strings.HasSuffix(lower, "_"+env) {
-						detectedEnv = env
-						break
-					}
-				}
-				if detectedEnv != "" {
-					break
-				}
-			}
-
-			if detectedEnv != "" {
-				envFiles = append(envFiles, fileEnv{
-					env:      detectedEnv,
-					basename: filepath.Base(path),
-					path:     rel,
-				})
-			}
-			return nil
+	// Group the environment-tagged files by owning service in one pass.
+	paths := make([]string, 0, len(fileToService))
+	for rel := range fileToService {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	envFilesByService := map[string][]fileEnv{}
+	for _, rel := range paths {
+		detectedEnv := detectEnv(rel, envPatterns)
+		if detectedEnv == "" {
+			continue
+		}
+		owner := fileToService[rel]
+		envFilesByService[owner] = append(envFilesByService[owner], fileEnv{
+			env:      detectedEnv,
+			basename: filepath.Base(rel),
+			path:     rel,
 		})
+	}
 
+	for _, svc := range services {
+		envFiles := envFilesByService[svc.Name]
 		if len(envFiles) == 0 {
 			continue
 		}
@@ -501,7 +478,13 @@ func computeCDR(repoPath string, services []model.AnalysisServiceResult, fileToS
 		}
 
 		overrides := 0.0
-		for basename, envMap := range byBasename {
+		basenames := make([]string, 0, len(byBasename))
+		for basename := range byBasename {
+			basenames = append(basenames, basename)
+		}
+		sort.Strings(basenames)
+		for _, basename := range basenames {
+			envMap := byBasename[basename]
 			if len(envMap) <= 1 {
 				continue
 			}
@@ -523,6 +506,21 @@ func computeCDR(repoPath string, services []model.AnalysisServiceResult, fileToS
 	}
 
 	return cdr, evidence
+}
+
+// detectEnv returns the first environment token found in a path's components,
+// either as a whole component ("dev") or as a suffix ("myservice-dev").
+func detectEnv(rel string, envPatterns map[string]bool) string {
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		lower := strings.ToLower(part)
+		if envPatterns[lower] {
+			return lower
+		}
+		if i := strings.LastIndexAny(lower, "-_"); i >= 0 && envPatterns[lower[i+1:]] {
+			return lower[i+1:]
+		}
+	}
+	return ""
 }
 
 // computeDB computes the Dependency Breadth metric for each service.
@@ -566,7 +564,8 @@ func computeDB(services []model.AnalysisServiceResult) (map[string]int, map[stri
 
 	// Record upstream evidence.
 	for _, s := range services {
-		for dep := range seen {
+		for _, up := range services {
+			dep := up.Name
 			if seen[dep][s.Name] {
 				evidence[s.Name] = append(evidence[s.Name], model.EvidenceItem{
 					MetricType: model.MetricDB,
@@ -610,7 +609,9 @@ func computeDD(services []model.AnalysisServiceResult) (map[string]int, map[stri
 	compAdj := map[int][]int{}
 	// Track which edges connect components (for path reconstruction).
 	compEdgeLabel := map[[2]int]string{} // [from, to] component IDs → representative node name
-	for u, vs := range adj {
+	nodes := sortedNodes(adj)
+	for _, u := range nodes {
+		vs := adj[u]
 		cu := compID[u]
 		for _, v := range vs {
 			cv := compID[v]
@@ -655,7 +656,8 @@ func computeDD(services []model.AnalysisServiceResult) (map[string]int, map[stri
 	// Build evidence: for each node, reconstruct the longest dependency chain.
 	// Pick a representative node name from each SCC for labeling.
 	compRepresentative := map[int]string{}
-	for node, cid := range compID {
+	for _, node := range nodes {
+		cid := compID[node]
 		if _, ok := compRepresentative[cid]; !ok {
 			compRepresentative[cid] = node
 		}
@@ -703,6 +705,15 @@ func computeDD(services []model.AnalysisServiceResult) (map[string]int, map[stri
 	}
 
 	return dd, evidence
+}
+
+func sortedNodes(adj map[string][]string) []string {
+	out := make([]string, 0, len(adj))
+	for n := range adj {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func mapKeys(m map[string]struct{}) []string {
@@ -809,7 +820,7 @@ func tarjanSCC(adj map[string][]string) (map[string]int, [][]string) {
 		}
 	}
 
-	for v := range adj {
+	for _, v := range sortedNodes(adj) {
 		if idx[v] == -1 {
 			strongconnect(v)
 		}
